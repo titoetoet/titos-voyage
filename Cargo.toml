@@ -14,7 +14,6 @@ members = [
   "apps/calendar",
   "apps/sudoku",
   "apps/flashcards",
-  "apps/audiobooks",
   "apps/file-manager",
   "apps/wifi-transfer",
   "apps/rescue",

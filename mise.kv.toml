@@ -1,8 +1,0 @@
-# Kindle Voyage: `MISE_ENV=kv mise run <task>` (titos:build, titos:deploy, apps:deploy…).
-# Its last firmware, 5.13.6, is soft-float: the Oasis 2's build (deploy/target.sh, a Cortex-A9
-# baseline in .cargo/config.toml); its SSH alias is `kv` (never `kindle`, the Oasis 3).
-# docs/kv/PORT.md.
-[env]
-KINDLE_HOST = "kv"
-KINDLE_TARGET = "armv7-unknown-linux-gnueabi"
-KINDLE_MODEL = "kv"

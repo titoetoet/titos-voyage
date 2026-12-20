@@ -18,8 +18,6 @@ mod calculator_main;
 mod calendar_main;
 #[path = "../../flashcards/src/bin/flashcards.rs"]
 mod flashcards_main;
-#[path = "../../audiobooks/src/bin/audiobooks.rs"]
-mod audiobooks_main;
 #[path = "../../settings/src/bin/settings.rs"]
 mod settings_main;
 #[path = "../../notes/src/bin/notes.rs"]
@@ -35,7 +33,6 @@ const APPS: &[(&str, fn() -> Result<(), Error>)] = &[
     ("calculator", calculator_main::main),
     ("calendar", calendar_main::main),
     ("flashcards", flashcards_main::main),
-    ("audiobooks", audiobooks_main::main),
     ("settings", settings_main::main),
     ("notes", notes_main::main),
     ("sudoku", sudoku_main::main),

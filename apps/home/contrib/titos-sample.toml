@@ -160,7 +160,7 @@ wifi = false
 [update]
 # Where Titos' releases are (docs/titos/UPDATE.md): a folder with latest.json, by default Titos'
 # GitHub releases. Empty: no updates.
-url = "https://github.com/titoetoet/titos/releases/latest/download/"
+url = "https://github.com/titoetoet/titos-voyage/releases/latest/download/"
 # "stable" (latest.json) or "beta" (beta.json).
 channel = "stable"
 # Look for a new release when Wi-Fi comes on, at most once a day. Never installs by itself.

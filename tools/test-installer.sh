@@ -37,16 +37,29 @@ echo 'echo loop' > "$PKGSRC/titos/titos.sh"
 echo 'echo settings' > "$PKGSRC/titos/apps/settings.sh"
 printf '#! /bin/sh\n' > "$PKGSRC/settings/settings"
 cp "$ROOT/deploy/kindle-install.sh" "$ROOT/system/scripts/post-update.sh" "$ROOT/system/scripts/kindle-setup.sh" \
-	"$ROOT/system/scripts/autostart.sh" "$ROOT/system/scripts/kindle-model.sh" "$PKGSRC/titos/scripts/"
+	"$ROOT/system/scripts/autostart.sh" "$ROOT/system/scripts/kindle-model.sh" \
+	"$ROOT/system/scripts/install-update.sh" "$ROOT/system/scripts/rollback.sh" "$PKGSRC/titos/scripts/"
 mkdir -p "$PKGSRC/titos/scripts/kindle/progress"
 cp "$ROOT/system/custom-mode.sh" "$ROOT/system/kaf-holder.lua" "$ROOT/system/progress.sh" "$ROOT/system/kpm-app.sh" \
 	"$ROOT/system/upstart/titos.conf" "$PKGSRC/titos/scripts/kindle/"
 cp "$ROOT/system/progress/layout.sh" "$PKGSRC/titos/scripts/kindle/progress/"
 cp "$ROOT/system/emergency.sh" "$PKGSRC/titos/scripts/kindle/titos-autostart.sh"
 cp "$ROOT/system/applications/titos.sh" "$PKGSRC/titos/scripts/kindle/titos-launcher.sh"
-tar -C "$PKGSRC" -czf "$REL/titos-0.9.0-b4242-oasis3.tar.gz" titos settings
-SIZE=$(stat -c %s "$REL/titos-0.9.0-b4242-oasis3.tar.gz")
-SHA=$(sha256sum "$REL/titos-0.9.0-b4242-oasis3.tar.gz" | cut -d ' ' -f 1)
+# Big files (the store's): Titos' binary, a font, and the apps' binary, the same file in two
+# folders (a hard link in the package, as deploy/release-link.py leaves it, with package.list).
+head -c 200000 /dev/urandom >> "$PKGSRC/titos/titos"
+mkdir -p "$PKGSRC/titos/fonts" "$PKGSRC/titos/libs" "$PKGSRC/notes"
+head -c 150000 /dev/urandom > "$PKGSRC/titos/fonts/Font A.ttf"
+head -c 100000 /dev/urandom > "$PKGSRC/titos/libs/libz.so.1"
+head -c 300000 /dev/urandom >> "$PKGSRC/settings/settings"
+chmod +x "$PKGSRC/settings/settings"
+cp -p "$PKGSRC/settings/settings" "$PKGSRC/notes/notes"
+echo same > "$PKGSRC/settings/LICENSE"
+echo same > "$PKGSRC/notes/LICENSE"
+python3 -I "$ROOT/deploy/release-link.py" "$PKGSRC" > /dev/null
+tar -C "$PKGSRC" -czf "$REL/titos-0.9.0-b4242-oasis2.tar.gz" titos notes settings
+SIZE=$(stat -c %s "$REL/titos-0.9.0-b4242-oasis2.tar.gz")
+SHA=$(sha256sum "$REL/titos-0.9.0-b4242-oasis2.tar.gz" | cut -d ' ' -f 1)
 manifest() {
 	cat > "$REL/latest.json" <<- EOF
 	{
@@ -57,17 +70,10 @@ manifest() {
 	  "packages": {
 	    "oasis2": {
 	      "url": "titos-0.9.0-b4242-oasis2.tar.gz",
-	      "size": 1,
-	      "sha256": "00",
-	      "minisig": "titos-0.9.0-b4242-oasis2.tar.gz.minisig",
-	      "unpacked": 1
-	    },
-	    "oasis3": {
-	      "url": "titos-0.9.0-b4242-oasis3.tar.gz",
 	      "size": $SIZE,
 	      "sha256": "$1",
-	      "minisig": "titos-0.9.0-b4242-oasis3.tar.gz.minisig",
-	      "unpacked": 100
+	      "minisig": "titos-0.9.0-b4242-oasis2.tar.gz.minisig",
+	      "unpacked": 900
 	    }
 	  }
 	}
@@ -96,14 +102,21 @@ kindle() {
 
 # ------------------------------------------------------------------ install
 
-kindle G000WP0000000000
+V=B013000000000000
+kindle $V
 sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Oasis 3: Titos installed" '[ -x "$K/local/titos/titos" ] && [ -f "$K/local/titos/VERSION" ]'
-check "Oasis 3: the apps beside it" '[ -f "$K/local/settings/settings" ]'
-check "Oasis 3: /mnt/us/custom set up" '[ -f "$K/us/custom/custom-mode.sh" ] && [ -f "$K/us/custom/titos-autostart.sh" ] && [ -f "$K/us/custom/progress/layout.sh" ]'
-check "Oasis 3: opens at startup, nothing asked" 'grep -q "titos-autostart.sh" "$K/us/emergency.sh" && ! [ -e "$K/local/titos/.welcome" ] && ! [ -e "$K/handoff.json" ]'
-check "Oasis 3: nothing left behind" '! [ -e "$K/local/.titos-install" ] && ! [ -e "$K/us/.titos-install" ] && ! [ -e "$K/state/titos-installer.lock" ]'
-check "Oasis 3: no error in the Library" '! [ -e "$K/us/documents/Titos install - error.txt" ]'
+ST=$K/us/.titos-store
+check "Voyage: Titos installed" '[ -x "$K/local/titos/titos" ] && [ -f "$K/local/titos/VERSION" ]'
+check "Voyage: the apps beside it" '[ -x "$K/local/settings/settings" ] && [ -x "$K/local/notes/notes" ]'
+check "Voyage: the big files are links to the store on the drive" '[ -L "$K/local/titos/titos" ] && [ -L "$K/local/titos/fonts/Font A.ttf" ] && [ -L "$K/local/settings/settings" ] && case $(readlink "$K/local/titos/titos") in "$ST"/*/titos/titos) true ;; *) false ;; esac'
+check "Voyage: scripts, libraries and small files are in /var/local itself" '! [ -L "$K/local/titos/titos.sh" ] && ! [ -L "$K/local/titos/scripts/kindle-install.sh" ] && ! [ -L "$K/local/titos/libs/libz.so.1" ] && ! [ -L "$K/local/titos/VERSION" ] && [ -z "$(find "$K/local/titos/scripts" -type l)" ]'
+check "Voyage: what they hold is the package's" 'cmp -s "$K/local/titos/titos" "$PKGSRC/titos/titos" && cmp -s "$K/local/titos/fonts/Font A.ttf" "$PKGSRC/titos/fonts/Font A.ttf" && cmp -s "$K/local/notes/notes" "$PKGSRC/notes/notes" && cmp -s "$K/local/titos/libs/libz.so.1" "$PKGSRC/titos/libs/libz.so.1" && cmp -s "$K/local/notes/LICENSE" "$PKGSRC/notes/LICENSE"'
+check "Voyage: the apps' binary is in the store once" '[ "$(readlink "$K/local/settings/settings")" = "$(readlink "$K/local/notes/notes")" ] && [ "$(find "$ST" -type f -size +250k | wc -l)" = 1 ]'
+check "Voyage: one store, /var/local small" '[ "$(ls "$ST" | wc -l)" = 1 ] && [ "$(du -sk "$K/local" | cut -f 1)" -lt 600 ]'
+check "Voyage: /mnt/us/custom set up" '[ -f "$K/us/custom/custom-mode.sh" ] && [ -f "$K/us/custom/titos-autostart.sh" ] && [ -f "$K/us/custom/progress/layout.sh" ]'
+check "Voyage: opens at startup, nothing asked" 'grep -q "titos-autostart.sh" "$K/us/emergency.sh" && ! [ -e "$K/local/titos/.welcome" ] && ! [ -e "$K/handoff.json" ]'
+check "Voyage: nothing left behind" '! [ -e "$K/local/.titos-install" ] && ! [ -e "$K/us/.titos-install" ] && ! [ -e "$K/state/titos-installer.lock" ] && ! [ -e "$K/state/titos-install-kit" ]'
+check "Voyage: no error in the Library" '! [ -e "$K/us/documents/Titos install - error.txt" ]'
 
 # Again (the Library indexed Titos.sh again): nothing downloaded, nothing changed.
 touch "$K/local/titos/mark"
@@ -112,47 +125,61 @@ TITOS_QUIET=1 sh "$INSTALLER" install > /dev/null 2>&1
 kill -CONT $SERVER
 check "Installed already: left as it is" '[ -f "$K/local/titos/mark" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
 
-kindle G000LP0000000000
-sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Oasis 2: its package (missing here) not found, nothing installed" '! [ -e "$K/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt"'
+# An update (scripts/install-update.sh, as titos.sh runs it): a new store, the old one kept for
+# .prev, then gone with it; rollback.sh in between.
+echo "0.9.1 4243 abc1235" > "$PKGSRC/titos/VERSION"
+head -c 1000 /dev/urandom >> "$PKGSRC/titos/titos"
+python3 -I "$ROOT/deploy/release-link.py" "$PKGSRC" > /dev/null
+tar -C "$PKGSRC" -czf "$WORK/update.tar.gz" titos notes settings
+OLD_STORE=$(ls "$ST")
+update() { KINDLE_INSTALL_STORE=$ST sh "$K/local/titos/scripts/install-update.sh" "$K/local/titos" "$WORK/update.tar.gz" 900 > "$WORK/update.log" 2>&1; }
+update || cat "$WORK/update.log"
+check "Update: the new version, from a new store" 'grep -q 4243 "$K/local/titos/VERSION" && cmp -s "$K/local/titos/titos" "$PKGSRC/titos/titos" && [ "$(readlink "$K/local/titos/titos")" != "$ST/$OLD_STORE/titos/titos" ]'
+check "Update: the old version kept, its store too" '[ -L "$K/local/titos/.prev/titos" ] && [ -d "$ST/$OLD_STORE" ] && [ "$(ls "$ST" | wc -l)" = 2 ]'
+KINDLE_INSTALL_STORE=$ST sh "$K/local/titos/scripts/rollback.sh" "$K/local/titos" > "$WORK/rollback.log" 2>&1 || cat "$WORK/rollback.log"
+check "Rollback: the old version again, whole" 'grep -q 4242 "$K/local/titos/VERSION" && [ "$(readlink "$K/local/titos/titos")" = "$ST/$OLD_STORE/titos/titos" ] && [ -x "$K/local/notes/notes" ]'
+update || cat "$WORK/update.log"
+update || cat "$WORK/update.log"
+check "Updated twice more: two stores, the first one gone" '[ "$(ls "$ST" | wc -l)" = 2 ] && ! [ -d "$ST/$OLD_STORE" ] && grep -q 4243 "$K/local/titos/VERSION" && [ -x "$K/local/titos/titos" ]'
+check "Update: nothing left in the way" '! [ -e "$K/local/titos/.update-stage" ] && ! [ -e "$K/local/titos/.update-installing" ]'
+# A package cut short: nothing changes, no store left.
+head -c 20000 "$WORK/update.tar.gz" > "$WORK/short.tar.gz"
+before=$(readlink "$K/local/titos/titos")
+KINDLE_INSTALL_STORE=$ST sh "$K/local/titos/scripts/install-update.sh" "$K/local/titos" "$WORK/short.tar.gz" 900 > /dev/null 2>&1 || true
+check "A cut package: Titos as it was, its store not kept" '[ "$(readlink "$K/local/titos/titos")" = "$before" ] && [ -x "$K/local/titos/titos" ] && [ "$(ls "$ST" | wc -l)" -le 2 ]'
 
-# The firmware's float ABI decides, not the model: an Oasis 3 on a soft-float firmware.
-kindle G000WP0000000000
-: > "$K/lib/ld-linux.so.3"
-sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Oasis 3 on a soft-float firmware: the soft-float package (missing here), nothing installed" '! [ -e "$K/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt"'
-
-# …and a hard-float loader: the hard-float package, on an Oasis 2 too.
-kindle G000LP0000000000
-: > "$K/lib/ld-linux-armhf.so.3"
-sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Oasis 2 on a hard-float firmware: the hard-float package" '[ -x "$K/local/titos/titos" ]'
-
-# A Voyage whose characters 4 to 6 are a Paperwhite 12's code (3H5): the soft-float package, as the
-# Oasis 2 (missing here too), never the Paperwhite's.
-kindle B0133H5000000000
-sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Voyage (B0133H5…): the oasis2 package (missing here), nothing installed" '! [ -e "$K/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt" && grep -q "4242, oasis2" "$K/us/titos-install.log"'
+# From the computer (mise run titos:deploy): tar on stdin, into the store as well.
+mkdir -p "$WORK/dist/fonts"
+head -c 120000 /dev/urandom > "$WORK/dist/titos"
+echo new > "$WORK/dist/titos.sh"
+head -c 90000 /dev/urandom > "$WORK/dist/fonts/B.ttf"
+tar -C "$WORK/dist" -cf - . | KINDLE_INSTALL_STORE=$ST KINDLE_INSTALL_ROOT=$K/local sh "$ROOT/deploy/kindle-install.sh" "$K/local/titos" titos-not-running apps > "$WORK/deploy.log" 2>&1 || cat "$WORK/deploy.log"
+check "Deploy from the computer: big files in the store, the rest in place" '[ -L "$K/local/titos/titos" ] && cmp -s "$K/local/titos/titos" "$WORK/dist/titos" && [ -L "$K/local/titos/fonts/B.ttf" ] && ! [ -L "$K/local/titos/titos.sh" ] && [ "$(cat "$K/local/titos/titos.sh")" = new ] && ! [ -e "$K/local/titos/.deploy-stage" ]'
+check "Deploy from the computer: the apps untouched, the stores in use kept" '[ -x "$K/local/notes/notes" ] && [ "$(ls "$ST" | wc -l)" = 2 ]'
 
 kindle B0D4000000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Paperwhite 2 (old serial, B0D4…): refused" '! [ -e "$K/local/titos" ] && grep -q "isn.t one Titos runs on" "$K/us/documents/Titos install - error.txt"'
+check "Paperwhite 2 (old serial, B0D4…): refused" '! [ -e "$K/local/titos" ] && grep -q "isn.t a Kindle Voyage" "$K/us/documents/Titos install - error.txt"'
+
+kindle G000WP0000000000
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Oasis 3: refused (it has its own Titos)" '! [ -e "$K/local/titos" ] && grep -q "isn.t a Kindle Voyage" "$K/us/documents/Titos install - error.txt"'
 
 # A Voyage never takes the hard-float package (not built for its Cortex-A9): refused on a
 # hard-float firmware (there is none for it).
 kindle B0133H5000000000
 : > "$K/lib/ld-linux-armhf.so.3"
 sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Voyage on a hard-float firmware: refused" '! [ -e "$K/local/titos" ] && grep -q "isn.t one Titos runs on" "$K/us/documents/Titos install - error.txt"'
+check "Voyage on a hard-float firmware: refused" '! [ -e "$K/local/titos" ] && grep -q "isn.t a Kindle Voyage" "$K/us/documents/Titos install - error.txt"'
 
 kindle B0000000000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Another Kindle: refused, nothing installed" '! [ -e "$K/local/titos" ] && grep -q "isn.t one Titos runs on" "$K/us/documents/Titos install - error.txt"'
+check "Another Kindle: refused, nothing installed" '! [ -e "$K/local/titos" ] && grep -q "isn.t a Kindle Voyage" "$K/us/documents/Titos install - error.txt"'
 
 manifest 0000000000000000000000000000000000000000000000000000000000000000
-kindle G000WP0000000000
+kindle $V
 sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Damaged download: refused, nothing installed" '! [ -e "$K/local/titos" ] && ! [ -e "$K/local/settings" ] && grep -q "damaged" "$K/us/documents/Titos install - error.txt"'
+check "Damaged download: refused, nothing installed" '! [ -e "$K/local/titos" ] && ! [ -e "$K/local/settings" ] && [ -z "$(ls "$K/us/.titos-store" 2> /dev/null)" ] && grep -q "damaged" "$K/us/documents/Titos install - error.txt"'
 manifest "$SHA"
 sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Tried again: installed, the error gone" '[ -x "$K/local/titos/titos" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
@@ -260,7 +287,7 @@ mismatch=""
 while read -r want serial; do
 	printf %s "$serial" > "$WORK/usid1"
 	got=$(kindle_model "$WORK/usid1" || echo none)
-	case $want in koa2 | kv) plat=oasis2 ;; koa3 | pw12) plat=oasis3 ;; *) plat=none ;; esac
+	case $want in kv) plat=oasis2 ;; *) plat=none ;; esac
 	gotplat=$(USID=$WORK/usid1 sh -c '. "$1"; platform' _ "$WORK/platform.sh" || echo none)
 	[ "$got" = "$want" ] && [ "$gotplat" = "$plat" ] || mismatch="$mismatch $serial($want: $got, $gotplat)"
 done < "$WORK/serials"
@@ -280,7 +307,7 @@ check "Titos.sh deleted from the Library: no longer opens at startup" '! sh "$AS
 # ------------------------------------------------------------------ the KPM package (;kpm install titos)
 
 check "kpm.json: the package titos, its artifact beside it" 'python3 -I -c "import json,sys,os; m=json.load(open(sys.argv[1])); a=m[\"packages\"][\"titos\"][\"artifacts\"][0]; sys.exit(not (m[\"manifest_version\"] == 2 and os.path.exists(os.path.join(os.path.dirname(sys.argv[1]), a[\"url\"])) and \"kindlehf\" in a[\"supported_platforms\"]))" "$WORK/site/kpm.json"'
-kindle G000WP0000000000
+kindle $V
 PKGDIR=$K/us/kmc/kpm/packages/titos
 mkdir -p "$PKGDIR"
 tar -C "$PKGDIR" -xzf "$WORK"/site/titos_*.kpkg

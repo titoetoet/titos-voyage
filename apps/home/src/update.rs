@@ -69,7 +69,7 @@ pub struct UpdateSettings {
 }
 
 /// Where Titos' releases are published (`mise run titos:publish`, TITOS_RELEASE_DEST in mise.toml).
-pub const DEFAULT_URL: &str = "https://github.com/titoetoet/titos/releases/latest/download/";
+pub const DEFAULT_URL: &str = "https://github.com/titoetoet/titos-voyage/releases/latest/download/";
 
 impl Default for UpdateSettings {
     fn default() -> Self {
@@ -255,28 +255,6 @@ fn free_kb(path: &Path) -> Option<u64> {
     Some(st.blocks_available() as u64 * st.fragment_size() as u64 / 1024)
 }
 
-/// What removing the last update's `.prev` frees (install-update.sh does it first): Titos' and
-/// the apps' it lists in `.prev/.dirs`, their files not linked elsewhere.
-fn prev_kb() -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    let mut dirs = vec![PathBuf::from(".prev")];
-    if let Ok(list) = fs::read_to_string(".prev/.dirs") {
-        dirs.extend(list.lines().map(str::trim)
-            .filter(|d| !d.is_empty() && *d != "titos" && !d.contains('/') && !d.starts_with('.'))
-            .map(|d| Path::new("..").join(d).join(".prev")));
-    }
-    let mut seen = std::collections::HashMap::new();
-    for dir in dirs {
-        for m in walkdir::WalkDir::new(dir).into_iter().filter_map(Result::ok)
-            .filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()) {
-            // Freed once all its links are among these (the copies linked to each other).
-            let e = seen.entry((m.dev(), m.ino())).or_insert((m.nlink(), 0, m.blocks() * 512 / 1024));
-            e.1 += 1;
-        }
-    }
-    seen.values().filter(|(n, found, _)| found >= n).map(|(_, _, kb)| kb).sum()
-}
-
 fn downloads() -> PathBuf {
     std::env::var_os("TITOS_UPDATE_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DOWNLOADS))
 }
@@ -290,9 +268,10 @@ pub fn check_space(a: &Available) -> Result<(), String> {
             return Err(format!("Not enough room for the download: {} needed.", a.size_mb()));
         }
     }
-    if let Some(free) = free_kb(Path::new(".")) {
-        let need = a.unpacked_kb + MARGIN_KB;
-        let free = free + prev_kb();
+    // The Voyage: the package unpacks into the store on /mnt/us (deploy/kindle-install.sh), beside
+    // the download; what stays on Titos' own partition is checked by the installer.
+    if let Some(free) = free_kb(parent) {
+        let need = 2 * a.size / 1024 + a.unpacked_kb + MARGIN_KB;
         if free < need {
             return Err(format!("Not enough room to install Titos {}: {} MB more needed.",
                                a.name(), (need - free).div_ceil(1024)));

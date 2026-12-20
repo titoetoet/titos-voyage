@@ -21,7 +21,7 @@
 unset IFS
 PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH
 
-RELEASES=${TITOS_RELEASES:-https://github.com/titoetoet/titos/releases/latest/download/}
+RELEASES=${TITOS_RELEASES:-https://github.com/titoetoet/titos-voyage/releases/latest/download/}
 LOCAL=${TITOS_LOCAL:-/var/local}
 US=${TITOS_USERSTORE:-/mnt/us}
 USID=${TITOS_USID:-/proc/usid}
@@ -38,6 +38,13 @@ LOCK=$STATE/titos-installer.lock
 FBINK=$US/libkh/bin/fbink
 # Room kept besides the package (KB), as kindle-install.sh does.
 MARGIN=8192
+# The Voyage's /var/local (about 60 MB) can't hold Titos (about 57 MB): the package unpacks into
+# this store on the drive, and Titos' folders in $LOCAL hold the small files and links to the
+# big ones (the release's kindle-install.sh --unpack). What stays in $LOCAL, about (KB):
+STORE=$US/.titos-store
+LOCAL_NEED=${TITOS_LOCAL_NEED:-12288}
+KIT=$STATE/titos-install-kit
+export KINDLE_INSTALL_STORE="$STORE" KINDLE_INSTALL_ROOT="$LOCAL"
 
 log() {
 	echo "$(date '+%F %T') $*" >> "$LOG"
@@ -89,46 +96,30 @@ cleanup() {
 	# Folders this run created and didn't finish: gone, so the next try starts clean.
 	for d in $CREATED; do rm -rf "${LOCAL:?}/$d"; done
 	CREATED=""
+	# The store of this run, now that nothing links to it.
+	[ -f "$KIT/titos/scripts/kindle-install.sh" ] && sh "$KIT/titos/scripts/kindle-install.sh" --gc >> "$LOG" 2>&1
+	rm -rf "$KIT"
 	rm -rf "$LOCK"
 }
 
-# The release for this Kindle: oasis2 (soft-float, Cortex-A9 baseline: Oasis 2, Voyage) or oasis3
-# (hard-float: Oasis 3, Paperwhite 12).
-# The model first, from the device codes, with the same rules and codes as
+# This is Titos for the Kindle Voyage (github.com/titoetoet/titos-voyage): the other Kindles have
+# their own. The Voyage by its device code, with the same rule and codes as
 # crates/graphics/src/device.rs and system/scripts/kindle-model.sh (tools/test-installer.sh checks
-# they agree): a serial starting with B or 9 has its code in characters 3 and 4 (the Voyage), the
-# others in characters 4 to 6. Told apart first: characters 4 to 6 of a Voyage's serial can be a
-# Paperwhite 12's code. Unknown: refused.
-# Then the firmware's float ABI decides, whatever the model (an Oasis 3 on a firmware older than
-# 5.16.3 is soft-float; an Oasis 2 updated past 5.16.2 would be hard-float): its dynamic loader.
-# No loader found (the tests, on a PC): the model's usual one. The Voyage only ever takes oasis2
-# (the hard-float build isn't made for its Cortex-A9).
+# they agree): a serial starting with B or 9 has its code in characters 3 and 4. Its firmware
+# (5.13.6, the last) is soft-float: a hard-float one is refused. The package's name in the
+# manifest stays "oasis2" (the soft-float build, home::version::PLATFORM).
 platform() {
 	usid=$(head -c 16 "$USID" 2> /dev/null)
-	usual=
 	case $usid in
 		B* | 9*)
 			case $(printf %s "$usid" | cut -c 3-4 | tr a-f A-F) in
-				13 | 54 | 2A | 4F | 52 | 53) usual=voyage ;;
+				13 | 54 | 2A | 4F | 52 | 53) ;;
+				*) return 1 ;;
 			esac ;;
-		?????*)
-			case $(printf %s "$usid" | cut -c 4-6) in
-				0LM | 0LN | 0LP | 0LQ | 0P1 | 0P2 | 0P6 | 0P7 | 0P8 | 0S1 | 0S2 | 0S3 | 0S4 | 0S7 | 0SA) usual=oasis2 ;;
-				11L | 0WQ | 0WP | 0WN | 0WM | 0WL) usual=oasis3 ;;
-				33W | 33X | 346 | 349 | 3H3 | 3H5 | 3H8 | 3HA | 3J5 | 3JS) usual=oasis3 ;;
-			esac ;;
+		*) return 1 ;;
 	esac
-	[ -n "$usual" ] || return 1
-	if [ "$usual" = voyage ]; then
-		[ -e "$LIB/ld-linux-armhf.so.3" ] && [ ! -e "$LIB/ld-linux.so.3" ] && return 1
-		echo oasis2
-	elif [ -e "$LIB/ld-linux-armhf.so.3" ]; then
-		echo oasis3
-	elif [ -e "$LIB/ld-linux.so.3" ]; then
-		echo oasis2
-	else
-		echo "$usual"
-	fi
+	[ -e "$LIB/ld-linux-armhf.so.3" ] && [ ! -e "$LIB/ld-linux.so.3" ] && return 1
+	echo oasis2
 }
 
 installed() {
@@ -193,7 +184,7 @@ install() {
 	say "Installing Titos"
 	log "--- install, $(cat "$USID" 2> /dev/null | cut -c 1-6)…"
 
-	PLATFORM=$(platform) || fail "This Kindle isn't one Titos runs on." "Titos runs on the Kindle Oasis 2, Oasis 3, Paperwhite 12 and Voyage."
+	PLATFORM=$(platform) || fail "This Kindle isn't a Kindle Voyage." "This Titos is for the Voyage only."
 
 	if installed; then
 		# Already there (the KPM package upgraded, the Library indexed Titos.sh again): newer
@@ -231,10 +222,11 @@ install() {
 	esac
 	log "Titos $VERSION build $BUILD, $PLATFORM: $URL ($SIZE bytes, $UNPACKED KB unpacked)"
 
-	need=$((SIZE / 1024 + MARGIN))
+	# On the drive: the download and the store it unpacks into.
+	need=$((SIZE / 1024 + UNPACKED + MARGIN))
 	have=$(free_kb "$US")
 	[ "${have:-0}" -ge "$need" ] || fail "Not enough room on the Kindle: $((need / 1024)) MB are needed, $((${have:-0} / 1024)) MB are free." "Remove a few books, then try again."
-	need=$((UNPACKED + MARGIN))
+	need=$((LOCAL_NEED + MARGIN))
 	have=$(free_kb "$LOCAL")
 	[ "${have:-0}" -ge "$need" ] || fail "Not enough room in $LOCAL: $((need / 1024)) MB are needed, $((${have:-0} / 1024)) MB are free."
 
@@ -267,9 +259,12 @@ install() {
 	fi
 
 	say "Unpacking…"
-	rm -rf "$STAGE"
-	mkdir -p "$STAGE" || fail "Can't write to $LOCAL."
-	gzip -dc "$PKG" | tar -C "$STAGE" -xf - 2>> "$LOG" || fail "The package didn't unpack." "Is there room in $LOCAL?"
+	rm -rf "$STAGE" "$KIT"
+	mkdir -p "$KIT" || fail "Can't write to $STATE."
+	# The release's own unpacker first, alone.
+	gzip -dc "$PKG" | tar -C "$KIT" -xf - titos/scripts/kindle-install.sh 2>> "$LOG"
+	grep -q -- '--unpack' "$KIT/titos/scripts/kindle-install.sh" 2> /dev/null || fail "The package has no installer for the Voyage: it's older than this page."
+	sh "$KIT/titos/scripts/kindle-install.sh" --unpack "$PKG" "$STAGE" "$UNPACKED" >> "$LOG" 2>&1 || fail "The package didn't unpack." "Details: titos-install.log."
 	read -r _ got_build _ < "$STAGE/titos/VERSION" 2> /dev/null
 	[ "$got_build" = "$BUILD" ] || fail "The package isn't the release it says (build ${got_build:-?}, not $BUILD)."
 	[ -f "$STAGE/titos/scripts/kindle-install.sh" ] || fail "The package has no installer: it's older than this page."
@@ -298,6 +293,8 @@ install() {
 	installed || fail "Titos isn't whole after installing." "Details: titos-install.log."
 	CREATED=""
 	rm -rf "$STAGE" "$DOWNLOADS"
+	sh "$KIT/titos/scripts/kindle-install.sh" --gc >> "$LOG" 2>&1
+	rm -rf "$KIT"
 	rm -f "$ERROR_TXT"
 	sync
 

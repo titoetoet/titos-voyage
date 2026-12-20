@@ -1,7 +1,6 @@
-# Titos (Kindle Oasis 3, Oasis 2, Paperwhite 12, Voyage) – công cụ và task cho cả dự án.
-# Mặc định: Oasis 3 (host `kindle`, hard-float). Oasis 2: MISE_ENV=koa2 (mise.koa2.toml: host `koa2`,
-# soft-float), vd. `MISE_ENV=koa2 mise run titos:deploy`. Voyage: MISE_ENV=kv (mise.kv.toml: host `kv`,
-# cùng bản soft-float với Oasis 2, docs/kv/PORT.md).
+# Titos cho Kindle Voyage (repo titoetoet/titos-voyage; Oasis: titoetoet/titos) – công cụ và task.
+# Mặc định: Voyage (host SSH `kv`, soft-float, nền Cortex-A9; docs/kv/PORT.md). /var/local của Voyage
+# chỉ ~60 MB: phần nặng của Titos nằm ở /mnt/us/.titos-store (deploy/kindle-install.sh, PORT.md mục 8).
 #   mise install          # cài toolchain
 #   mise tasks            # xem danh sách task
 #   mise run titos:build   # build Titos cho Kindle
@@ -19,22 +18,23 @@ minisign = "0.12"
 gh = "latest"
 
 [env]
-# Host SSH của Kindle (đặt alias trong ~/.ssh/config): `kindle` là Oasis 3; Oasis 2 là `koa2` (MISE_ENV=koa2).
-KINDLE_HOST = "kindle"
+# Host SSH của Kindle Voyage (đặt alias trong ~/.ssh/config).
+KINDLE_HOST = "kv"
 # ext3, vẫn còn khi /mnt/us được xuất ra PC qua USB (docs/titos/KINDLE.md mục 5).
 KINDLE_APP_DIR = "/var/local/titos"
-# Các app trên crate ui (Notes, Settings, Calculator, Sudoku, Flashcards, Audiobooks, File Manager,
+# Các app trên crate ui (Notes, Settings, Calculator, Sudoku, Flashcards, File Manager,
 # Wi-Fi Transfer) nằm ở /var/local/<app>, cũng trên ext3; dữ liệu của từng app: <app>/contrib/app.conf
 # (ABOUT) và đầu launcher <app>.sh.
 # Phiên bản glibc nhắm tới. CHƯA XÁC NHẬN: kiểm tra bằng `ls /lib/libc-*.so` trên máy rồi sửa nếu cần.
 KINDLE_GLIBC = "2.19"
-# Target Rust cho Kindle (deploy/target.sh): hard-float; Oasis 2 soft-float (mise.koa2.toml).
-KINDLE_TARGET = "arm-unknown-linux-gnueabihf"
+# Target Rust cho Voyage (deploy/target.sh): soft-float (FW 5.13.6).
+KINDLE_TARGET = "armv7-unknown-linux-gnueabi"
+KINDLE_MODEL = "kv"
 # Khóa bí mật ký bản phát hành Titos (titos:release), ngoài repo; khóa công khai: deploy/titos-update.pub.
 TITOS_SIGN_KEY = "{{env.HOME}}/.config/titos/titos-update.key"
-# Nơi titos:publish đẩy bản phát hành; Kindle đọc https://github.com/titoetoet/titos/releases/latest/download/
+# Nơi titos:publish đẩy bản phát hành; Kindle đọc https://github.com/titoetoet/titos-voyage/releases/latest/download/
 # (update::DEFAULT_URL).
-TITOS_RELEASE_DEST = "github:titoetoet/titos"
+TITOS_RELEASE_DEST = "github:titoetoet/titos-voyage"
 # Bản Plato để lấy thư viện armhf dựng sẵn (FreeType, HarfBuzz…) và mẫu gạch nối.
 PLATO_VERSION = "0.9.45"
 
@@ -356,46 +356,6 @@ run = 'ssh "$KINDLE_HOST" tail -n 100 /var/local/flashcards/info.log'
 
 # ---------------------------------------------------------------- Audiobooks
 
-[tasks."audiobooks:test"]
-description = "Test Audiobooks trên host (thư viện, chương, tag, bộ resample)"
-dir = "apps/audiobooks"
-run = "cargo test --lib"
-
-[tasks."audiobooks:testbooks"]
-description = "Tạo sách nói mẫu (ffmpeg) trong audiobooks/audiobooks-data/us cho emulator"
-dir = "apps/audiobooks"
-run = "./tools/make-test-books.sh"
-
-[tasks."audiobooks:emulator"]
-description = "Chạy Audiobooks trên PC (SDL2), thư viện ở audiobooks/audiobooks-data"
-dir = "apps/audiobooks"
-run = "./run-emulator.sh"
-
-[tasks."audiobooks:build"]
-description = "Cross-compile Audiobooks cho Kindle (armhf, glibc $KINDLE_GLIBC)"
-run = "deploy/app-dist.sh --build audiobooks"
-
-[tasks."audiobooks:dist"]
-description = "Cross-compile và đóng gói audiobooks/dist/ (binary, thư viện, font, icon, launcher)"
-run = "deploy/app-dist.sh audiobooks"
-
-[tasks."audiobooks:deploy"]
-description = "Chép audiobooks/dist/ vào /var/local/audiobooks, launcher apps/audiobooks.sh vào menu Applications của Titos"
-depends = ["audiobooks:dist"]
-# Deploy tách hard-link font/thư viện của app này: nối lại (deploy/kindle-dedupe.sh).
-depends_post = ["kindle:dedupe"]
-run = "deploy/app-deploy.sh audiobooks"
-
-[tasks."audiobooks:run"]
-description = "Mở Audiobooks trên Kindle qua SSH (dừng Titos/UI Amazon, thoát thì chúng quay lại)"
-run = 'ssh "$KINDLE_HOST" "setsid sh /var/local/audiobooks/audiobooks.sh > /dev/null 2>&1 < /dev/null &"'
-
-[tasks."audiobooks:log"]
-description = "Xem info.log của Audiobooks trên Kindle"
-run = 'ssh "$KINDLE_HOST" tail -n 100 /var/local/audiobooks/info.log'
-
-# ---------------------------------------------------------------- Sudoku
-
 [tasks."sudoku:test"]
 description = "Test Sudoku trên host (luật chơi, ghi chú, gợi ý, lưu ván)"
 dir = "apps/sudoku"
@@ -640,4 +600,4 @@ run = 'tools/probe-kindle.sh "$KINDLE_HOST" "$usage_mode"'
 
 [tasks.lint]
 description = "shellcheck các script shell"
-run = "shellcheck -s sh -S warning system/*.sh system/applications/*.sh system/apps/*.sh system/scripts/*.sh deploy/app-*.sh deploy/kindle-install.sh deploy/kindle-dedupe.sh deploy/plato-download.sh tools/*.sh apps/*/run-emulator.sh apps/*/contrib/launcher-*.sh apps/*/contrib/titos-app.sh apps/audiobooks/contrib/audiobooks.sh apps/home/build.sh apps/home/dist.sh"
+run = "shellcheck -s sh -S warning system/*.sh system/applications/*.sh system/apps/*.sh system/scripts/*.sh deploy/app-*.sh deploy/kindle-install.sh deploy/kindle-dedupe.sh deploy/plato-download.sh tools/*.sh apps/*/run-emulator.sh apps/*/contrib/launcher-*.sh apps/*/contrib/titos-app.sh apps/home/build.sh apps/home/dist.sh"

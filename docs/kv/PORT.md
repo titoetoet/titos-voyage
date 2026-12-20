@@ -134,3 +134,39 @@ FW 5.13.6 (build dùng glibc 2.19), định dạng `battery_capacity`, kmc/`emer
 - **Kernel**: thêm vào danh sách kiểm ở mục 4.
 - **Oasis 2**: bản soft-float giờ build cho Cortex-A9 (mục 2), nên Oasis 2 cũng nhận binary mới: thử lại trên
   Oasis 2 sau bản phát hành này.
+
+## 8. Repo riêng, và /var/local nhỏ (2026-12-20)
+
+Voyage có repo riêng (`titoetoet/titos-voyage`, bản sao của `titoetoet/titos` ở `be00742`): bản phát hành,
+installer và bản cập nhật của nó không đi chung với Oasis. Installer chỉ nhận Voyage. Audiobooks bị bỏ
+(Voyage không có Bluetooth, không có loa).
+
+**Vấn đề**: `/var/local` của Voyage chỉ khoảng 60 MB, gói Titos giải nén ra ~57 MB (Oasis 3: 232 MB) —
+installer từ chối vì thiếu chỗ, và một bản cập nhật còn cần chỗ cho cả bản cũ lẫn bản mới.
+
+**Cách cài trên Voyage** (`deploy/kindle-install.sh`):
+
+- Gói được giải nén vào "kho" `/mnt/us/.titos-store/<id>/` (FAT, còn hàng GB).
+- `/var/local/titos` và `/var/local/<app>` giữ nguyên hình dạng: tệp lớn (≥ 64 KB: binary, font, mẫu gạch
+  nối…) là **symlink sang kho**; tệp nhỏ, mọi script, `libs/`, `titos-rescue`, `VERSION` là bản chép thật
+  (~12 MB với bản b1660). Lúc `/mnt/us` đang xuất ra PC chỉ có script chạy (Titos đã thoát), nên chúng
+  không được nằm trong kho.
+- FAT không có hard link: gói mang `titos/scripts/package.list` (`deploy/release-link.py`) ghi tệp nào trùng
+  tệp nào; kho giữ mỗi tệp một lần (binary chung của các app: một bản). Số tệp và số byte trong danh sách
+  được đối chiếu sau khi giải nén.
+- Đổi tên từng mục, `.prev`, `rollback.sh` làm việc trên symlink như cũ. Kho không còn symlink nào trỏ
+  tới thì bị xóa (`kindle-install.sh --gc`): sau một bản cập nhật còn hai kho (bản đang chạy và `.prev`).
+- `mise run titos:deploy` / `<app>:deploy` (tar qua SSH) cũng vào kho.
+- Xóa `/mnt/us/.titos-store` từ PC thì Titos không chạy được nữa (UI Amazon trở lại); chạm "Titos" trong
+  Library để cài lại.
+
+**Chưa kiểm trên máy thật** (đã chạy `tools/test-installer.sh` trên PC: cài, cập nhật, rollback, deploy):
+
+1. `df -k /var/local /mnt/us` trên Voyage: cần ~16 MB trống trên `/var/local` để cài, ~28 MB để cập nhật.
+2. `tar` của BusyBox trên FW 5.13.6 đi tiếp sau khi không tạo được hard link trên FAT (mã nguồn BusyBox
+   1.17: chỉ in lỗi). Nếu nó dừng: installer báo "Giải nén không đủ" trong `titos-install.log`, không cài gì.
+3. Chạy binary từ `/mnt/us` (KOReader, FBInk vẫn chạy từ đó), và cắm cáp USB khi Titos đang chạy: Titos
+   phải thoát xong thì volumd mới tháo được `/mnt/us`.
+4. Bản phát hành: Kindle tải từ `github.com/titoetoet/titos-voyage/releases` không đăng nhập — repo đang
+   **private** thì không tải được; phải để public (hoặc đặt bản phát hành ở nơi khác) trước khi cài bằng
+   installer.

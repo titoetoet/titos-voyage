@@ -1,5 +1,0 @@
-# Launcher entry (PLAN.md, step 3, not built yet): /var/local/audiobooks/app.toml
-name = "Audiobooks"
-description = "Sách nói: m4b, mp3 (cần tai nghe Bluetooth)"
-exec = "audiobooks.sh"
-fullscreen = true

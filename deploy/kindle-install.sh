@@ -24,9 +24,166 @@
 #   KINDLE_INSTALL_FROM=THƯ_MỤC   bản mới đã giải nén sẵn ở THƯ_MỤC (cùng phân vùng, bị chuyển đi):
 #                                 không đọc stdin (scripts/install-update.sh, gói nhiều app)
 #
+# Kindle Voyage: /var/local chỉ ~60 MB, không chứa nổi Titos (~57 MB). Phần nặng nằm ở "kho" trên
+# /mnt/us ($STORE, mặc định /mnt/us/.titos-store, FAT): mỗi lần cài giải nén vào $STORE/<id>/, còn
+# thư mục của app trên /var/local giữ nguyên hình dạng, trong đó tệp lớn (>= $BIG_KB KB) là symlink
+# sang kho, tệp nhỏ và tệp phải dùng được khi /mnt/us đang xuất ra PC (script, thư viện, titos-rescue)
+# là bản chép thật. Đổi tên, .prev, rollback.sh làm việc trên symlink như trên tệp thật. Kho nào
+# không còn symlink nào trỏ tới thì bị xóa (store_gc). KINDLE_INSTALL_STORE= (rỗng): không dùng kho.
+#   sh kindle-install.sh --unpack GÓI.tar.gz THƯ_MỤC [KB]
+#                                 giải nén một bản phát hành (titos/ và mỗi app một thư mục) vào
+#                                 THƯ_MỤC (trên /var/local), sẵn cho KINDLE_INSTALL_FROM. Tệp trùng
+#                                 nhau là hard link trong gói; FAT không có hard link, nên kho giữ mỗi
+#                                 tệp một lần và danh sách titos/scripts/package.list (titos-release.sh)
+#                                 nói tệp nào trùng tệp nào.
+#   sh kindle-install.sh --gc     xóa các kho không còn dùng.
+#   KINDLE_INSTALL_ROOT=THƯ_MỤC   nơi chứa các thư mục app (mặc định /var/local): store_gc tìm symlink ở đó.
+#
 # Mục không có trong bản mới (titos.toml, Settings.toml.old, data/, info.log…) không bị đụng tới. THƯ_MỤC_GỘP
 # (vd. apps của Titos) được gộp từng tệp thay vì thay cả thư mục: tệp các deploy khác thêm vào vẫn còn.
 set -e
+
+STORE=${KINDLE_INSTALL_STORE-/mnt/us/.titos-store}
+LOCAL_ROOT=${KINDLE_INSTALL_ROOT:-/var/local}
+BIG_KB=${KINDLE_INSTALL_BIG_KB:-64}
+# Chừa thêm chỗ ngoài kích thước bản mới (KB): log, cache của các app đang chạy.
+MARGIN=${KINDLE_INSTALL_MARGIN:-4096}
+
+# Xóa các kho không còn symlink nào dưới $LOCAL_ROOT trỏ tới ($1: một kho đang dựng, giữ lại).
+# Không liệt kê được symlink thì không xóa gì.
+store_gc() {
+	[ -n "$STORE" ] && [ -d "$STORE" ] || return 0
+	used=/tmp/kindle-store-used.$$
+	if ! find "$LOCAL_ROOT" -type l > "$used.links" 2> /dev/null; then
+		rm -f "$used.links"
+		return 0
+	fi
+	while read -r l; do
+		t=$(readlink "$l" 2> /dev/null) || continue
+		case $t in "$STORE"/*) t=${t#"$STORE"/}; echo "${t%%/*}" ;; esac
+	done < "$used.links" | sort -u > "$used"
+	for d in "$STORE"/*; do
+		[ -d "$d" ] || continue
+		[ "${d##*/}" = "${1:-}" ] && continue
+		grep -qx "${d##*/}" "$used" || rm -rf "$d"
+	done
+	rm -f "$used" "$used.links"
+}
+
+# Tệp phải nằm trên /var/local dù lớn: dùng khi /mnt/us đang ở PC, hoặc khi cứu hộ.
+store_local() {
+	case /$1 in
+		*.sh | */scripts/* | */libs/* | */titos-rescue | */VERSION) return 0 ;;
+	esac
+	return 1
+}
+
+# Dựng $2 (trên /var/local) theo hình của kho $1: thư mục thật, tệp lớn là symlink sang kho, tệp
+# còn lại chép sang. Thiếu chỗ cho phần chép thì dừng trước khi chép.
+store_farm() {
+	src=$1
+	dst=$2
+	tmp=/tmp/kindle-store-farm.$$
+	mkdir -p "$dst"
+	(cd "$src" && find . -type d) > "$tmp.dirs"
+	while read -r d; do mkdir -p "$dst/$d"; done < "$tmp.dirs"
+	(cd "$src" && du -ak .) > "$tmp.du"
+	need=0
+	while IFS='	' read -r kb p; do
+		[ -f "$src/$p" ] || continue
+		if [ "$kb" -lt "$BIG_KB" ] || store_local "${p#./}"; then need=$((need + kb + 4)); fi
+	done < "$tmp.du"
+	free=$(df -kP "$dst" | awk 'NR == 2 { print $4 }')
+	if [ $((need + MARGIN)) -gt "$free" ]; then
+		echo "Không đủ chỗ trên $(df -kP "$dst" | awk 'NR == 2 { print $6 }'): phần nằm ngoài kho cần ${need} KB (+${MARGIN} KB dự phòng), còn ${free} KB." >&2
+		rm -f "$tmp.dirs" "$tmp.du"
+		return 1
+	fi
+	while IFS='	' read -r kb p; do
+		[ -f "$src/$p" ] || continue
+		p=${p#./}
+		if [ "$kb" -lt "$BIG_KB" ] || store_local "$p"; then
+			cp "$src/$p" "$dst/$p"
+			# FAT không giữ quyền: chạy được ở kho thì chạy được ở đây.
+			if [ -x "$src/$p" ]; then chmod 755 "$dst/$p"; else chmod 644 "$dst/$p"; fi
+		else
+			ln -s "$src/$p" "$dst/$p"
+		fi
+	done < "$tmp.du"
+	rm -f "$tmp.dirs" "$tmp.du"
+}
+
+store_id() {
+	echo "$1-$(date +%s)-$$"
+}
+
+if [ "$1" = --gc ]; then
+	store_gc
+	exit 0
+fi
+
+if [ "$1" = --unpack ]; then
+	PKG=$2
+	OUT=$3
+	UNPACKED=${4:-0}
+	[ -f "$PKG" ] && [ -n "$OUT" ] || { echo "Dùng: $0 --unpack GÓI THƯ_MỤC [KB]" >&2; exit 2; }
+	rm -rf "$OUT"
+	if [ -z "$STORE" ]; then
+		mkdir -p "$OUT"
+		gzip -dc "$PKG" | tar -C "$OUT" -xf -
+		exit 0
+	fi
+	mkdir -p "$STORE"
+	store_gc
+	free=$(df -kP "$STORE" | awk 'NR == 2 { print $4 }')
+	if [ $((UNPACKED + MARGIN)) -gt "$free" ]; then
+		echo "Không đủ chỗ trên $(df -kP "$STORE" | awk 'NR == 2 { print $6 }'): bản mới cần ${UNPACKED} KB (+${MARGIN} KB dự phòng), còn ${free} KB." >&2
+		exit 1
+	fi
+	SRC=$STORE/$(store_id pkg)
+	trap 'rm -rf "$SRC" "$OUT"' EXIT
+	mkdir -p "$SRC"
+	# Trên FAT các hard link của gói không tạo được: tar báo lỗi từng cái rồi đi tiếp. Gói đủ hay
+	# không là do package.list nói (số tệp, số byte), không phải mã thoát của tar.
+	gzip -dc "$PKG" | tar -C "$SRC" -xf - 2> /tmp/kindle-store-tar.$$ || true
+	LIST=$SRC/titos/scripts/package.list
+	if ! [ -f "$LIST" ]; then
+		cat /tmp/kindle-store-tar.$$ >&2 2> /dev/null
+		rm -f /tmp/kindle-store-tar.$$
+		echo "Gói không có titos/scripts/package.list: không cài được vào kho." >&2
+		exit 1
+	fi
+	# Kho giữ mỗi tệp một lần, cả trên hệ tệp có hard link.
+	while IFS='	' read -r kind a b; do
+		[ "$kind" = link ] && rm -f "$SRC/$a"
+	done < "$LIST"
+	files=$(sed -n 's/^files	//p' "$LIST")
+	bytes=$(sed -n 's/^bytes	//p' "$LIST")
+	got_files=$(find "$SRC" -type f | wc -l)
+	got_bytes=$(ls -lR "$SRC" | awk '/^-/ { s += $5 } END { printf "%d\n", s }')
+	if [ "$got_files" -ne "$files" ] || [ "$got_bytes" -ne "$bytes" ]; then
+		cat /tmp/kindle-store-tar.$$ >&2 2> /dev/null
+		rm -f /tmp/kindle-store-tar.$$
+		echo "Giải nén không đủ: $got_files tệp, $got_bytes byte; gói có $files tệp, $bytes byte." >&2
+		exit 1
+	fi
+	rm -f /tmp/kindle-store-tar.$$
+	store_farm "$SRC" "$OUT"
+	# Tệp trùng: cùng symlink, hoặc hard link tới bản chép.
+	while IFS='	' read -r kind a b; do
+		[ "$kind" = link ] || continue
+		case "$a$b" in /* | *..*) echo "package.list: $a" >&2; exit 1 ;; esac
+		mkdir -p "$(dirname "$OUT/$a")"
+		if [ -L "$OUT/$b" ]; then
+			ln -s "$(readlink "$OUT/$b")" "$OUT/$a"
+		else
+			ln "$OUT/$b" "$OUT/$a"
+		fi
+	done < "$LIST"
+	sync
+	trap - EXIT
+	exit 0
+fi
 
 APP=$1
 PROC=$2
@@ -44,9 +201,6 @@ KEEP=${KINDLE_INSTALL_KEEP:+$APP/$KINDLE_INSTALL_KEEP}
 NEW=$APP/.deploy-new
 OLD=$APP/.deploy-old
 ITEMS=$APP/.deploy-items
-# Chừa thêm chỗ ngoài kích thước bản mới (KB): log, cache của các app đang chạy.
-MARGIN=${KINDLE_INSTALL_MARGIN:-4096}
-
 exec 9> /tmp/kindle-deploy.lock
 flock -n 9 || { echo "Đang có một deploy khác chạy trên Kindle: thử lại sau." >&2; exit 1; }
 
@@ -64,7 +218,8 @@ fi
 rm -rf "$NEW" "$OLD" "$APP.new"
 # Bản cũ giữ lại lần trước: bản đang chạy đã được dùng, chỗ cần cho bản mới.
 [ -n "$KEEP" ] && rm -rf "$KEEP"
-trap 'rm -rf "$STAGE" "$NEW"' EXIT
+SRC=
+trap 'rm -rf "$STAGE" "$NEW"; [ -n "$SRC" ] && store_gc' EXIT
 
 if [ -n "${KINDLE_INSTALL_NEED:-}" ]; then
 	free=$(df -kP "$STAGE_FS" | awk 'NR == 2 { print $4 }')
@@ -75,6 +230,23 @@ if [ -n "${KINDLE_INSTALL_NEED:-}" ]; then
 fi
 if [ -n "$FROM" ]; then
 	[ -d "$FROM" ] || { echo "Không có $FROM." >&2; exit 1; }
+elif [ -n "$STORE" ]; then
+	# Từ máy tính (stdin) vào kho, rồi dựng bản mới ngay trong thư mục của app.
+	mkdir -p "$STORE"
+	SRC=$STORE/$(store_id "$NAME")
+	mkdir -p "$SRC"
+	tar -C "$SRC" -xf - 2> /tmp/kindle-store-tar.$$ || { cat /tmp/kindle-store-tar.$$ >&2; rm -f /tmp/kindle-store-tar.$$; exit 1; }
+	# Hard link trong tar không tạo được trên FAT: tệp đó sẽ thiếu.
+	if grep -qi link /tmp/kindle-store-tar.$$; then
+		cat /tmp/kindle-store-tar.$$ >&2
+		rm -f /tmp/kindle-store-tar.$$
+		echo "Bản mới có hard link, kho trên FAT không giữ được: $NAME vẫn là bản cũ." >&2
+		exit 1
+	fi
+	rm -f /tmp/kindle-store-tar.$$
+	STAGE=$APP/.deploy-stage
+	rm -rf "$STAGE"
+	store_farm "$SRC" "$STAGE"
 else
 	mkdir -p "$STAGE"
 	tar -C "$STAGE" -xf -

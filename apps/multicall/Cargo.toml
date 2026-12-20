@@ -18,7 +18,6 @@ calendar_app = { package = "calendar", path = "../calendar" }
 # The calendar's data (Calendar's main uses it by this name).
 calendar = { package = "titos-calendar", path = "../../crates/calendar" }
 flashcards = { path = "../flashcards" }
-audiobooks = { path = "../audiobooks" }
 settings = { path = "../settings" }
 notes = { path = "../notes" }
 sudoku = { path = "../sudoku" }

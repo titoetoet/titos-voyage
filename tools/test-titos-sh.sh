@@ -6,6 +6,9 @@
 #   tools/test-titos-sh.sh            all the scenarios
 #   tools/test-titos-sh.sh -v         with each scenario's log
 set -e
+# Titos' loop, not where the files go: without the Voyage's store on /mnt/us (deploy/kindle-install.sh),
+# which tools/test-installer.sh covers (install, update, rollback, deploy).
+export KINDLE_INSTALL_STORE=
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VERBOSE=
 [ "$1" = -v ] && VERBOSE=1

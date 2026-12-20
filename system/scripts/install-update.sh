@@ -27,7 +27,8 @@ TMP=/tmp/titos-install-update.$$
 rm -rf "$TMP"
 mkdir -p "$TMP"
 cp "$TITOS/scripts/kindle-install.sh" "$TITOS/scripts/rollback.sh" "$TMP/"
-trap 'rm -rf "$TMP" "$STAGE"' EXIT
+# The stores nothing links to any more go too (a failed update's, the version before the kept one's).
+trap 'rm -rf "$STAGE"; sh "$TMP/kindle-install.sh" --gc; rm -rf "$TMP"' EXIT
 
 # The folders the version kept from the last update is in.
 PREV_DIRS="$TITOS/.prev"
@@ -37,11 +38,22 @@ if [ -f "$TITOS/.prev/.dirs" ]; then
 		[ -d "$ROOT/$d/.prev" ] && PREV_DIRS="$PREV_DIRS $ROOT/$d/.prev"
 	done < "$TITOS/.prev/.dirs"
 fi
-# Room for this one, counting what the last update kept: if there isn't even then, that stays
-# (rollback.sh can still put it back) and nothing changes.
-free=$(df -kP "$TITOS" | awk 'NR == 2 { print $4 }')
+# The Voyage: the package unpacks into the store on /mnt/us (kindle-install.sh --unpack), only
+# the small files and links to the store come here. Room for it there, or nothing changes (the
+# version kept from the last update stays, rollback.sh can still put it back); the room here
+# is checked by --unpack, once it knows what stays out of the store.
+STORE=${KINDLE_INSTALL_STORE-/mnt/us/.titos-store}
+export KINDLE_INSTALL_ROOT="$ROOT"
+if [ -n "$STORE" ]; then
+	mkdir -p "$STORE"
+	where=$STORE
+else
+	where=$TITOS
+fi
+free=$(df -kP "$where" | awk 'NR == 2 { print $4 }')
+kept=0
 # shellcheck disable=SC2086
-kept=$(du -sk $PREV_DIRS "$STAGE" 2> /dev/null | awk '{ s += $1 } END { print s + 0 }')
+[ -n "$STORE" ] || kept=$(du -sk $PREV_DIRS "$STAGE" 2> /dev/null | awk '{ s += $1 } END { print s + 0 }')
 if [ $((UNPACKED + MARGIN)) -gt $((free + kept)) ]; then
 	echo "Not enough room: the update needs ${UNPACKED} KB (+${MARGIN} KB), there are ${free} KB (+${kept} KB kept from the last update)." >&2
 	exit 1
@@ -49,8 +61,7 @@ fi
 # The version kept from the last update goes: the room is for this one.
 # shellcheck disable=SC2086
 rm -rf $PREV_DIRS "$STAGE"
-mkdir -p "$STAGE"
-gzip -dc "$PKG" | tar -C "$STAGE" -xf -
+sh "$TMP/kindle-install.sh" --unpack "$PKG" "$STAGE" "$UNPACKED"
 
 if ! [ -f "$STAGE/titos/VERSION" ]; then
 	# Titos' folder alone (packages before the apps came with it).
