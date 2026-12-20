@@ -1,0 +1,7 @@
+# Kindle Oasis 2: `MISE_ENV=koa2 mise run <task>` (titos:build, titos:deploy, apps:deploy…).
+# Its last firmware, 5.16.2.1.1, is soft-float (deploy/target.sh); its SSH alias is `koa2` (never
+# `kindle`, the Oasis 3). docs/koa2/PORT.md.
+[env]
+KINDLE_HOST = "koa2"
+KINDLE_TARGET = "armv7-unknown-linux-gnueabi"
+KINDLE_MODEL = "koa2"

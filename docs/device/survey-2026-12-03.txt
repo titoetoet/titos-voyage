@@ -1,0 +1,274 @@
+## prettyversion
+Kindle 5.18.2 (~~otaVersion~~)
+## uname
+Linux kindle 4.1.15-lab126 #1 SMP PREEMPT Thu Apr 10 01:17:06 UTC 2025 armv7l GNU/Linux
+## cpuinfo
+processor	: 0
+model name	: ARMv7 Processor rev 5 (v7l)
+processor	: 1
+model name	: ARMv7 Processor rev 5 (v7l)
+Hardware	: Freescale i.MX7 Dual (Device Tree)
+## free
+             total       used       free     shared    buffers     cached
+Mem:        493696     488136       5560          0      95032     100444
+-/+ buffers/cache:     292660     201036
+Swap:       131068      24324     106744
+## meminfo
+MemTotal:         493696 kB
+MemFree:            5560 kB
+MemAvailable:     196760 kB
+Buffers:           95032 kB
+Cached:           100444 kB
+## df
+Filesystem                Size      Used Available Use% Mounted on
+/dev/root               493.6M    458.8M     24.5M  95% /
+tmpfs                   241.1M    188.0K    240.9M   0% /dev
+tmpfs                   241.1M     56.0K    241.0M   0% /dev/shm
+tmpfs                    64.0M      7.2M     56.8M  11% /var
+tmpfs                   250.0M    140.0K    249.9M   0% /mnt/kfxcache
+/dev/loop/2             384.0K    384.0K         0 100% /usr/share/X11/xkb
+/dev/loop/3              80.0M     80.0M         0 100% /usr/java/lib/fonts
+/dev/loop/4             128.0K    128.0K         0 100% /etc/kdb.src
+/dev/loop/5             768.0K    768.0K         0 100% /usr/lib/locale
+/dev/loop/6              14.3M     14.3M         0 100% /usr/share/keyboard
+/dev/loop/7               2.8M      2.8M         0 100% /opt/var/local
+/dev/loop/8               8.4M      8.4M         0 100% /usr/lib/tts
+/dev/loop/9               2.3M      2.3M         0 100% /usr/lib/mmseg
+/dev/loop/10              5.9M      5.9M         0 100% /usr/lib/webkit-gtk
+/dev/loop/11             35.8M     35.8M         0 100% /usr/bin/chromium
+/dev/mmcblk2p3          987.0K     21.0K    864.0K   2% /keys
+/dev/mmcblk2p6          231.9M     47.1M    172.1M  21% /var/local
+fsp                       6.1G    568.8M      5.5G   9% /mnt/us
+cgroup_root             241.1M         0    241.1M   0% /sys/fs/cgroup
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/lib
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/usr/lib
+tmpfs                   241.1M    188.0K    240.9M   0% /var/tmp/chroot/dev
+/dev/loop/11             35.8M     35.8M         0 100% /var/tmp/chroot/usr/bin/chromium
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/hosts
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/prettyversion.txt
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/passwd
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/ssl/certs/ca-certificates-prod.crt
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/ssl/certs/ca-certificates.crt
+/dev/loop/0               6.1G    568.8M      5.5G   9% /mnt/base-us
+tmpfs                    64.0M      7.2M     56.8M  11% /var/tmp/chroot/var/cache
+tmpfs                    64.0M      7.2M     56.8M  11% /var/tmp/chroot/var/lock
+tmpfs                    64.0M      7.2M     56.8M  11% /var/tmp/chroot/var/run
+/dev/loop/4             128.0K    128.0K         0 100% /var/tmp/chroot/etc/kdb.src
+/dev/mmcblk2p6          231.9M     47.1M    172.1M  21% /var/tmp/chroot/var/local
+fsp                       6.1G    568.8M      5.5G   9% /var/tmp/chroot/mnt/us
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/fonts
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/gtk-2.0
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/pango
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/resolv.d
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/usr/share
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/usr/ssl
+/dev/loop/6              14.3M     14.3M         0 100% /var/tmp/chroot/usr/share/keyboard
+/dev/loop/3              80.0M     80.0M         0 100% /var/tmp/chroot/usr/java/lib/fonts
+/dev/loop/2             384.0K    384.0K         0 100% /var/tmp/chroot/usr/share/X11/xkb
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/usr/lib/pango
+/dev/loop/5             768.0K    768.0K         0 100% /var/tmp/chroot/usr/lib/locale
+tmpfs                    64.0M      7.2M     56.8M  11% /var/tmp/chroot/tmp/session_token
+## initctl
+ace_eventmgr start/running, process 3583
+ace_messaging_service start/running, process 3620
+acedropboxd start/running, process 3589
+appmgrd start/running, process 3590
+archive start/running, process 3559
+asr stop/waiting
+asr_bt_reboot stop/waiting
+asr_bt_userstore stop/waiting
+asr_setup stop/waiting
+audiomgrd stop/waiting
+battery stop/waiting
+bootactions stop/waiting
+bootactions_monitor stop/waiting
+btd stop/waiting
+btfd start/running, process 3603
+cgroups start/running
+chk_enc_errors stop/waiting
+chroot stop/waiting
+clickstream_logging stop/waiting
+cmd start/running, process 3548
+console start/running, process 1467
+contentpack_fonts_dependency stop/waiting
+contentpackd start/running, process 8038
+cron start/running, process 1453
+dbus start/running, process 3425
+demd start/running, process 3542
+devcap stop/waiting
+deviced start/running, process 3619
+display stop/waiting
+dpmd start/running, process 3587
+dynconfig start/running, process 3734
+eink_ttsd stop/waiting
+ekart_setup stop/waiting
+fastmetrics start/running, process 21996
+ffsd stop/waiting
+filesystems start/running
+filesystems_keys start/running
+filesystems_nh start/running
+filesystems_pdata start/running
+filesystems_setup start/running
+filesystems_userstore start/running
+filesystems_var_local start/running
+framework start/running, process 8654
+framework_setup stop/waiting
+fuelgauge stop/waiting
+home_wait stop/waiting
+iohwlogs start/running
+ipcservicemanager stop/waiting
+juno-acs-helper start/running, process 21852
+kb start/running, process 7690
+kfxreader start/running, process 21857
+kfxview start/running, process 21865
+kindle start/running
+kmc start/running
+kppmainapp start/running, process 21942
+lab126 start/running
+lab126_gui start/running
+lab126_gui_monitor stop/waiting
+lab126_gui_setup stop/waiting
+langpicker stop/waiting
+last_debug_info stop/waiting
+lipcd start/running, process 3515
+logmgr start/running, process 3624
+maruinstall stop/waiting
+migrate_db stop/waiting
+minerva_service start/running, process 3588
+minervad start/running, process 3544
+minervaproxy stop/waiting
+modules stop/waiting
+monitor_wand_threads stop/waiting
+n_setup stop/waiting
+network stop/waiting
+ota-update stop/waiting
+otaupd stop/waiting
+otav3 stop/waiting
+perfd start/running, process 3532
+phd start/running, process 3820
+pillow start/running, process 8088
+playermgr start/running, process 3568
+playermgr_limit start/running, process 3582
+poll_daemons start/running, process 21842
+powerd start/running, process 3580
+prereg stop/waiting
+printklogs start/running
+progressivedownloads start/running, process 21930
+rcm start/running, process 3570
+recevent stop/waiting
+register_oobe stop/waiting
+scanner start/running, process 21860
+shutdown stop/waiting
+splash stop/waiting
+sshd start/running
+stackdumpd start/running, process 3572
+statusbar start/running, process 31376
+stored start/running, process 29605
+stylus stop/waiting
+sys_flags start/running
+sysctl stop/waiting
+syslog start/running, process 1475
+system start/running, process 1257
+system_cramfs_loopbacks start/running
+system_monitor stop/waiting
+system_setup start/running
+system_setup_after_shpm start/running
+tmd start/running, process 3614
+tmpfs_scan stop/waiting
+todo start/running, process 3562
+touch stop/waiting
+ttsorchestrator start/running, process 6841
+usb_audio_setup stop/waiting
+usbnet-autostart start/running
+usbnetd stop/waiting
+vnc stop/waiting
+volumd start/running, process 3564
+wand stop/waiting
+wandwrapper stop/waiting
+webreader start/running, process 8620
+wfmdelete stop/waiting
+wfmupdate stop/waiting
+whisperstore start/running, process 21887
+wi stop/waiting
+wifid start/running, process 3817
+wifim start/running
+wifis start/running, process 8134
+x start/running, process 4828
+x_cleanup stop/waiting
+x_monitor stop/waiting
+x_prelaunch stop/waiting
+x_setup stop/waiting
+xasr stop/waiting
+zram_setup start/running, process 3404
+## top-mem (ps)
+ 6172  8420 blanket
+ 7690  8204 kb
+ 6171  7684 awesome
+ 4895  6476 Xorg
+ 3614  6348 tmd
+22005  6092 fastmetrics
+ 3562  5844 todo
+ 3559  5324 archive
+ 3580  4760 powerd
+ 3590  4436 appmgrd
+ 3817  4384 wifid
+ 3564  3640 volumd
+ 3548  3476 cmd
+ 3570  3392 rcm
+ 3603  3324 btfd
+21842  3212 pmond
+ 3587  2916 dpmd
+ 8038  2808 contentpackd
+ 3791  2732 playermgr
+ 3734  2572 dynconfig
+ 3619  2536 deviced
+ 1475  2524 syslog-ng
+ 3515  2220 lipc-daemon
+ 6841  2092 IvonaEinkOrches
+    1  1852 init.exe
+ 8134  1744 wpa_supplicant
+ 4828  1468 lxinit
+ 3572  1340 stackdumpd
+28549  1228 lipc-wait-event
+31176  1220 lipc-wait-event
+## fb
+1280,3584
+8
+## input
+N: Name="30370000.snvs:snvs-powerkey"
+H: Handlers=kbd event0 
+N: Name="max77796-key"
+H: Handlers=kbd event1 
+N: Name="hall_sensor_disp"
+H: Handlers=event2 
+N: Name="gpio-keys"
+H: Handlers=kbd event3 
+N: Name="max44009_als"
+H: Handlers=event4 
+N: Name="max44009_als1"
+H: Handlers=event5 
+N: Name="bma2x2"
+H: Handlers=event6 
+N: Name="bma_interrupt"
+H: Handlers=event7 
+N: Name="cyttsp5_mt"
+H: Handlers=event8 
+-rwxr-xr-x    1 root     root          5428 Apr 10  2025 /usr/bin/otaupd.bck
+-rwxr-xr-x    1 root     root        147852 Apr 10  2025 /usr/bin/otav3.bck
+---
+cvm 9687 VmRSS:	  121088 kB
+kfxreader 21857 VmRSS:	    9764 kB
+webreader 8620 VmRSS:	    8640 kB
+---
+121088 cvm
+49876 KPPMainApp
+15728 mesquite
+9764 kfxreader
+9692 JunoStatusBarDr
+8640 webreader
+8420 blanket
+8204 kb
+7684 awesome
+7304 pillowd
+7120 kfxview
+6476 Xorg

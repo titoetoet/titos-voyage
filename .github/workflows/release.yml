@@ -1,0 +1,116 @@
+# Phát hành Titos lên GitHub Releases, nơi các Kindle tìm bản cập nhật (docs/titos/UPDATE.md §3).
+# Làm đúng những gì máy phát triển làm: titos:release cho Oasis 3 / Paperwhite 12 (hard-float),
+# rồi MISE_ENV=koa2 titos:release cho Oasis 2 (soft-float, cùng build, cùng latest.json),
+# rồi titos:publish.
+#
+# Chạy tay: Actions → Release → Run workflow, hoặc `gh workflow run release.yml -f notes="…"`.
+# Job dùng Environment `release`: đặt Required reviewers để mỗi lần phát hành phải bấm Approve,
+# và Deployment branches chỉ `main`. Secret TITOS_SIGN_KEY (nội dung khóa bí mật minisign,
+# ~/.config/titos/titos-update.key) nằm trong Environment đó, không ở mức repo.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "Một dòng cho người dùng, hiện trên Kindle (TITOS_RELEASE_NOTES)"
+        required: true
+        type: string
+      oasis2:
+        description: "Kèm gói Oasis 2 (soft-float)"
+        type: boolean
+        default: true
+
+# Một lần phát hành mỗi lúc: hai lần chạy song song sẽ tranh nhau tag và latest.json.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    # Chỉ từ main: bản phát hành là code đã được duyệt và merge.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write # gh release create/upload/edit
+      actions: write # gh workflow run pages.yml
+    timeout-minutes: 120
+    env:
+      TITOS_RELEASE_NOTES: ${{ inputs.notes }}
+      # Cho mise tải công cụ github:… (cargo-zigbuild, patchelf) mà không bị giới hạn lượt gọi API.
+      GITHUB_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
+      MISE_YES: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Số build = số commit + 1574 (apps/home/dist.sh): cần cả lịch sử.
+          fetch-depth: 0
+
+      - name: Thư viện hệ thống (test, giả lập, đóng gói)
+        run: |
+          sudo apt-get update -q
+          # FreeType/HarfBuzz: crate graphics trên máy chủ; SDL2: giả lập cho titos:smoke;
+          # zstd: dist.sh nén mẫu gạch nối; wget/jq/unzip: deploy/plato-download.sh;
+          # llvm: llvm-strip cho binary ARM (apps/home/dist.sh, deploy/app-dist.sh: STRIP).
+          sudo apt-get install -y -q pkg-config libfreetype-dev libharfbuzz-dev libsdl2-dev \
+            zstd wget jq unzip llvm
+          command -v llvm-strip
+
+      - name: Cài mise
+        run: |
+          curl -fsSL https://mise.run | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/mise/installs
+            ~/.cargo/registry
+            ~/.cargo/git
+            deploy/plato-*.zip
+          key: tools-${{ runner.os }}-${{ hashFiles('mise.toml', 'Cargo.lock') }}
+          restore-keys: tools-${{ runner.os }}-
+
+      - name: Công cụ theo mise.toml
+        run: |
+          mise trust --all
+          mise install
+
+      - name: Khóa ký minisign
+        env:
+          TITOS_SIGN_KEY_CONTENT: ${{ secrets.TITOS_SIGN_KEY }}
+        run: |
+          [ -n "$TITOS_SIGN_KEY_CONTENT" ] || { echo "Thiếu secret TITOS_SIGN_KEY trong Environment release." >&2; exit 1; }
+          # Đúng chỗ mise.toml trỏ tới (TITOS_SIGN_KEY = $HOME/.config/titos/titos-update.key).
+          mkdir -p "$HOME/.config/titos"
+          umask 077
+          printf '%s\n' "$TITOS_SIGN_KEY_CONTENT" > "$HOME/.config/titos/titos-update.key"
+
+      - name: Oasis 3 / Paperwhite 12 (hard-float)
+        run: mise run titos:release
+
+      - name: Oasis 2 (soft-float)
+        if: inputs.oasis2
+        env:
+          MISE_ENV: koa2
+        run: |
+          mise run koa2:libs
+          mise run titos:release
+
+      - name: Đăng lên GitHub Releases
+        run: mise run titos:publish
+
+      - name: Trang cài đặt (GitHub Pages) với version mới
+        # Release tạo bằng GITHUB_TOKEN không kích hoạt workflow khác, trừ workflow_dispatch.
+        run: |
+          gh workflow run pages.yml --ref main || echo "Pages: chạy tay Actions → Pages."
+
+      - name: Xóa khóa
+        if: always()
+        run: rm -f "$HOME/.config/titos/titos-update.key"

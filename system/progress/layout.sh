@@ -1,0 +1,15 @@
+# Written by tools/progress-screens.py: where progress.sh draws, in screen pixels.
+# TRACK: x y width height of what the bar fills; SENT: x y of a flat dark point of
+# the picture; DIGITS: x y of the first glyph of the percentage, glyph set, digit width.
+TRACK_PORTRAIT_AMAZON='221 1394 823 30'
+SENT_PORTRAIT_AMAZON='799 752'
+DIGITS_PORTRAIT_AMAZON='561 1454 m 32'
+TRACK_LANDSCAPE_AMAZON='890 670 700 30'
+SENT_LANDSCAPE_AMAZON='545 729'
+DIGITS_LANDSCAPE_AMAZON='1169 730 m 32'
+TRACK_PORTRAIT_TITOS='130 1448 1002 34'
+SENT_PORTRAIT_TITOS='612 360'
+DIGITS_PORTRAIT_TITOS='538 1508 l 42'
+TRACK_LANDSCAPE_TITOS='892 672 696 26'
+SENT_LANDSCAPE_TITOS='426 468'
+DIGITS_LANDSCAPE_TITOS='1147 725 l 42'

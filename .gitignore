@@ -1,0 +1,39 @@
+# Build output: one target/ for the whole workspace; each app's dist/ (deploy/app-dist.sh).
+/target
+dist/
+**/*.rs.bk
+
+# Prebuilt armhf libraries and data from Plato's release (deploy/plato-download.sh).
+/libs
+/deploy/plato-*.zip
+/assets/hyphenation-patterns
+/assets/resources
+/assets/css/*-user.css
+/thirdparty/*/*
+
+# Emulator run folders (books, settings, notes… made while trying the apps on the PC).
+/apps/*/emulator-data/
+/apps/audiobooks/audiobooks-data/
+/apps/flashcards/flashcards-data/
+/apps/notes/notes-data/
+/apps/notes/notes.prefs
+/apps/settings/settings-data/
+shots/
+screenshot-*.png
+
+# Primitive Browser: upstream clone (github.com/PrimitiveOS/kindle-primitive-browser),
+# installed by `mise run kindle:browser-install`.
+/primitive-browser/
+/apps/*/fonts
+/.worktrees/
+
+# Python bytecode and stray run logs.
+__pycache__/
+/run.log
+
+# Oasis 2: soft-float FreeType/HarfBuzz and their sources (deploy/build-softfloat-libs.sh).
+/libs-softfloat
+/probe/
+
+# Backups of the Kindles (personal data, books).
+/backup/

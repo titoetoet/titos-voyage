@@ -1,0 +1,25 @@
+[package]
+name = "wifi-transfer"
+version = "0.1.0"
+edition = "2021"
+# Links the ui crate (AGPL-3.0, from Plato). The HTTP server is its own (src/http.rs).
+license = "AGPL-3.0-or-later"
+description = "Send files to the Kindle Oasis 3 from a browser on the same Wi-Fi"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "wifi-transfer"
+path = "src/bin/wifi-transfer.rs"
+
+[[bin]]
+name = "wifi-transfer-emulator"
+path = "src/bin/wifi-transfer-emulator.rs"
+required-features = ["emulator"]
+
+[features]
+emulator = ["ui/emulator"]
+
+[dependencies]
+ui = { path = "../../crates/ui" }

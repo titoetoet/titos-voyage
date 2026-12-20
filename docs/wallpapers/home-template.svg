@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1264" height="1680" viewBox="0 0 1264 1680" font-family="sans-serif">
+  <rect width="1264" height="1680" fill="#fff"/>
+  <!-- Covered by the cards (Dashboard) — must stay pure white -->
+  <rect x="0" y="0" width="1264" height="1490" fill="#e4e4e4"/>
+  <text x="632" y="700" font-size="56" text-anchor="middle" fill="#888">TRẮNG TINH (255)</text>
+  <text x="632" y="770" font-size="36" text-anchor="middle" fill="#888">các thẻ Dashboard che — nét nào ở đây cũng lộ ra ở lề và khe giữa thẻ</text>
+  <text x="632" y="1440" font-size="30" text-anchor="middle" fill="#888">y = 1490 ↓ bắt đầu vùng được vẽ</text>
+  <!-- Nav bar: covered -->
+  <rect x="268" y="1545" width="724" height="123" rx="61" fill="#cfcfcf"/>
+  <circle cx="632" cy="1590" r="78" fill="#bdbdbd"/>
+  <circle cx="1160" cy="1576" r="66" fill="#bdbdbd"/>
+  <text x="440" y="1615" font-size="26" text-anchor="middle" fill="#666">thanh nav che</text>
+  <text x="840" y="1615" font-size="26" text-anchor="middle" fill="#666">thanh nav che</text>
+  <!-- Main subject zone -->
+  <rect x="8" y="1498" width="250" height="174" fill="none" stroke="#000" stroke-width="3" stroke-dasharray="12 8"/>
+  <text x="133" y="1570" font-size="26" text-anchor="middle">NHÂN VẬT</text>
+  <text x="133" y="1604" font-size="22" text-anchor="middle">≤ 250 × 175 px</text>
+  <!-- Secondary zone -->
+  <rect x="996" y="1498" width="96" height="174" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="6 6"/>
+  <text x="1044" y="1590" font-size="20" text-anchor="middle">cỏ nhỏ</text>
+  <!-- Ground line zone -->
+  <line x1="0" y1="1672" x2="1264" y2="1672" stroke="#000" stroke-width="1" stroke-dasharray="4 6"/>
+  <text x="1260" y="1664" font-size="18" text-anchor="end">mặt đất ≤ y 1660–1680</text>
+</svg>

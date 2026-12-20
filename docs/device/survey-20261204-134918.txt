@@ -1,0 +1,829 @@
+===== cat /etc/prettyversion.txt
+Kindle 5.18.2 (~~otaVersion~~)
+===== uname -a
+Linux kindle 4.1.15-lab126 #1 SMP PREEMPT Thu Apr 10 01:17:06 UTC 2025 armv7l GNU/Linux
+===== uptime
+ 13:49:18 up 20:19,  0 users,  load average: 0.30, 0.66, 0.96
+===== free
+             total       used       free     shared    buffers     cached
+Mem:        493696     481184      12512          0      66808     130196
+-/+ buffers/cache:     284180     209516
+Swap:       131068      10804     120264
+===== cat /proc/meminfo
+MemTotal:         493696 kB
+MemFree:           12508 kB
+MemAvailable:     197408 kB
+Buffers:           66808 kB
+Cached:           130196 kB
+SwapCached:          488 kB
+Active:           197892 kB
+Inactive:         193264 kB
+Active(anon):      89420 kB
+Inactive(anon):   114764 kB
+Active(file):     108472 kB
+Inactive(file):    78500 kB
+Unevictable:           0 kB
+Mlocked:               0 kB
+HighTotal:             0 kB
+HighFree:              0 kB
+LowTotal:         493696 kB
+LowFree:           12508 kB
+SwapTotal:        131068 kB
+SwapFree:         120264 kB
+Dirty:               880 kB
+Writeback:             0 kB
+AnonPages:        193812 kB
+Mapped:            53272 kB
+Shmem:             10016 kB
+Slab:              29836 kB
+SReclaimable:      14296 kB
+SUnreclaim:        15540 kB
+KernelStack:        6400 kB
+PageTables:         4576 kB
+NFS_Unstable:          0 kB
+Bounce:                0 kB
+WritebackTmp:          0 kB
+CommitLimit:      377916 kB
+Committed_AS:    1396556 kB
+VmallocTotal:    1548288 kB
+VmallocUsed:       58680 kB
+VmallocChunk:    1316312 kB
+CmaTotal:              0 kB
+CmaFree:               0 kB
+=================================
+Total RAM:                  524288 kB
+===== df -h
+Filesystem                Size      Used Available Use% Mounted on
+/dev/root               493.6M    458.8M     24.5M  95% /
+tmpfs                   241.1M    188.0K    240.9M   0% /dev
+tmpfs                   241.1M     56.0K    241.0M   0% /dev/shm
+tmpfs                    64.0M      7.4M     56.6M  11% /var
+tmpfs                   250.0M    100.0K    249.9M   0% /mnt/kfxcache
+/dev/loop/2             384.0K    384.0K         0 100% /usr/share/X11/xkb
+/dev/loop/3              80.0M     80.0M         0 100% /usr/java/lib/fonts
+/dev/loop/4             128.0K    128.0K         0 100% /etc/kdb.src
+/dev/loop/5             768.0K    768.0K         0 100% /usr/lib/locale
+/dev/loop/6              14.3M     14.3M         0 100% /usr/share/keyboard
+/dev/loop/7               2.8M      2.8M         0 100% /opt/var/local
+/dev/loop/8               8.4M      8.4M         0 100% /usr/lib/tts
+/dev/loop/9               2.3M      2.3M         0 100% /usr/lib/mmseg
+/dev/loop/10              5.9M      5.9M         0 100% /usr/lib/webkit-gtk
+/dev/loop/11             35.8M     35.8M         0 100% /usr/bin/chromium
+/dev/mmcblk2p3          987.0K     21.0K    864.0K   2% /keys
+/dev/mmcblk2p6          231.9M     47.3M    171.8M  22% /var/local
+fsp                       6.1G    615.5M      5.5G  10% /mnt/us
+cgroup_root             241.1M         0    241.1M   0% /sys/fs/cgroup
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/lib
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/usr/lib
+tmpfs                   241.1M    188.0K    240.9M   0% /var/tmp/chroot/dev
+/dev/loop/11             35.8M     35.8M         0 100% /var/tmp/chroot/usr/bin/chromium
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/hosts
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/prettyversion.txt
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/passwd
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/ssl/certs/ca-certificates-prod.crt
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/ssl/certs/ca-certificates.crt
+/dev/loop/0               6.1G    615.5M      5.5G  10% /mnt/base-us
+tmpfs                    64.0M      7.4M     56.6M  11% /var/tmp/chroot/var/cache
+tmpfs                    64.0M      7.4M     56.6M  11% /var/tmp/chroot/var/lock
+tmpfs                    64.0M      7.4M     56.6M  11% /var/tmp/chroot/var/run
+/dev/loop/4             128.0K    128.0K         0 100% /var/tmp/chroot/etc/kdb.src
+/dev/mmcblk2p6          231.9M     47.3M    171.8M  22% /var/tmp/chroot/var/local
+fsp                       6.1G    615.5M      5.5G  10% /var/tmp/chroot/mnt/us
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/fonts
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/gtk-2.0
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/pango
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/etc/resolv.d
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/usr/share
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/usr/ssl
+/dev/loop/6              14.3M     14.3M         0 100% /var/tmp/chroot/usr/share/keyboard
+/dev/loop/3              80.0M     80.0M         0 100% /var/tmp/chroot/usr/java/lib/fonts
+/dev/loop/2             384.0K    384.0K         0 100% /var/tmp/chroot/usr/share/X11/xkb
+/dev/root               493.6M    458.8M     24.5M  95% /var/tmp/chroot/usr/lib/pango
+/dev/loop/5             768.0K    768.0K         0 100% /var/tmp/chroot/usr/lib/locale
+tmpfs                    64.0M      7.4M     56.6M  11% /var/tmp/chroot/tmp/session_token
+===== initctl list
+bootactions_monitor stop/waiting
+cmd start/running, process 3424
+filesystems_nh start/running
+lab126_gui_setup stop/waiting
+maruinstall stop/waiting
+monitor_wand_threads stop/waiting
+n_setup stop/waiting
+phd start/running, process 3672
+sshd start/running
+sys_flags start/running
+system_setup start/running
+system_setup_after_shpm start/running
+tmpfs_scan stop/waiting
+whisperstore start/running, process 13671
+asr_bt_userstore stop/waiting
+chroot stop/waiting
+framework_setup stop/waiting
+system_cramfs_loopbacks start/running
+wifim start/running
+asr_setup stop/waiting
+usb_audio_setup stop/waiting
+x_setup stop/waiting
+dbus start/running, process 3273
+ipcservicemanager stop/waiting
+lab126 start/running
+wi stop/waiting
+wifis start/running, process 8252
+xasr stop/waiting
+zram_setup start/running, process 3258
+asr stop/waiting
+battery stop/waiting
+modules stop/waiting
+prereg stop/waiting
+vnc stop/waiting
+asr_bt_reboot stop/waiting
+eink_ttsd stop/waiting
+last_debug_info stop/waiting
+shutdown stop/waiting
+stylus stop/waiting
+touch stop/waiting
+ttsorchestrator start/running, process 5963
+wandwrapper stop/waiting
+cron start/running, process 1452
+dynconfig start/running, process 3645
+filesystems start/running
+pillow start/running, process 7373
+poll_daemons start/running, process 13639
+sysctl stop/waiting
+usbnet-autostart start/running
+webreader start/running, process 7887
+archive start/running, process 3435
+clickstream_logging stop/waiting
+console start/running, process 1465
+filesystems_keys start/running
+framework start/running, process 7936
+fuelgauge stop/waiting
+home_wait stop/waiting
+kmc start/running
+minervaproxy stop/waiting
+network stop/waiting
+recevent stop/waiting
+statusbar start/running, process 20902
+system_monitor stop/waiting
+tmd start/running, process 3499
+todo start/running, process 3442
+volumd start/running, process 3443
+audiomgrd stop/waiting
+contentpack_fonts_dependency stop/waiting
+deviced start/running, process 3500
+filesystems_var_local start/running
+iohwlogs start/running
+playermgr start/running, process 3448
+rcm start/running, process 3450
+stored start/running, process 14730
+ace_messaging_service start/running, process 3504
+cgroups start/running
+ekart_setup stop/waiting
+fastmetrics start/running, process 13754
+juno-acs-helper start/running, process 13649
+lipcd start/running, process 3374
+migrate_db stop/waiting
+otav3 stop/waiting
+stackdumpd start/running, process 3453
+wfmupdate stop/waiting
+wifid start/running, process 3661
+x start/running, process 4554
+btd stop/waiting
+powerd start/running, process 3458
+chk_enc_errors stop/waiting
+ffsd stop/waiting
+kb start/running, process 6986
+minervad start/running, process 3404
+playermgr_limit start/running, process 3461
+ace_eventmgr start/running, process 3466
+dpmd start/running, process 3468
+kfxreader start/running, process 13651
+lab126_gui start/running
+minerva_service start/running, process 3472
+x_cleanup stop/waiting
+x_monitor stop/waiting
+contentpackd start/running, process 7338
+display stop/waiting
+lab126_gui_monitor stop/waiting
+progressivedownloads start/running, process 13702
+system start/running, process 1258
+x_prelaunch stop/waiting
+acedropboxd start/running, process 3475
+appmgrd start/running, process 3478
+btfd start/running, process 3481
+demd start/running, process 3410
+filesystems_pdata start/running
+filesystems_setup start/running
+langpicker stop/waiting
+logmgr start/running, process 3511
+otaupd stop/waiting
+perfd start/running, process 3411
+usbnetd stop/waiting
+wand stop/waiting
+bootactions stop/waiting
+devcap stop/waiting
+filesystems_userstore start/running
+ota-update stop/waiting
+register_oobe stop/waiting
+scanner start/running, process 13653
+splash stop/waiting
+syslog start/running, process 1485
+kfxview start/running, process 13655
+kindle start/running
+kppmainapp start/running, process 13720
+printklogs start/running
+wfmdelete stop/waiting
+===== ps -o pid,ppid,vsz,rss,args 2>/dev/null || ps
+  PID  PPID    VSZ   RSS COMMAND
+    1     0   3464  1852 /sbin/init.exe
+    2     0      0     0 [kthreadd]
+    3     2      0     0 [ksoftirqd/0]
+    5     2      0     0 [kworker/0:0H]
+    7     2      0     0 [rcu_preempt]
+    8     2      0     0 [rcu_sched]
+    9     2      0     0 [rcu_bh]
+   10     2      0     0 [migration/0]
+   11     2      0     0 [watchdog/0]
+   12     2      0     0 [watchdog/1]
+   13     2      0     0 [migration/1]
+   14     2      0     0 [ksoftirqd/1]
+   15     2      0     0 [kworker/1:0]
+   16     2      0     0 [kworker/1:0H]
+   17     2      0     0 [khelper]
+   18     2      0     0 [kdevtmpfs]
+   19     2      0     0 [netns]
+   22     2      0     0 [perf]
+  449     2      0     0 [khungtaskd]
+  450     2      0     0 [writeback]
+  452     2      0     0 [crypto]
+  453     2      0     0 [bioset]
+  455     2      0     0 [kblockd]
+  486     2      0     0 [ata_sff]
+  509     2      0     0 [irq/29-max77796]
+  561     2      0     0 [cfg80211]
+  643     2      0     0 [cfinteractive]
+  644     2      0     0 [rpciod]
+  648     2      0     0 [high_bus_freq]
+  664     2      0     0 [kswapd0]
+  714     2      0     0 [fsnotify_mark]
+  728     2      0     0 [nfsiod]
+  938     2      0     0 [btpowercontrol]
+  964     2      0     0 [spi0]
+  967     2      0     0 [spi1]
+  985     2      0     0 [ci_otg]
+  998     2      0     0 [workqueue]
+  999     2      0     0 [irq/81-hall_sen]
+ 1036     2      0     0 [irq/287-mmc0]
+ 1075     2      0     0 [falcon_blkw]
+ 1076     2      0     0 [falcon_blkd]
+ 1099     2      0     0 [krfcommd]
+ 1123     2      0     0 [pxp_dispatch]
+ 1126     2      0     0 [deferwq]
+ 1128     2      0     0 [irq/262-imx_the]
+ 1140     2      0     0 [kworker/0:1H]
+ 1141     2      0     0 [kworker/1:1H]
+ 1142     2      0     0 [EPDC Submit]
+ 1143     2      0     0 [EPDC Interrupt]
+ 1159     2      0     0 [kjournald]
+ 1258     1   2456   560 udevd --daemon
+ 1452     1   3124   752 crond -f -c /etc/crontab
+ 1485     1   4480  2268 syslog-ng
+ 1516     2      0     0 [kloopd2]
+ 1531     2      0     0 [kloopd3]
+ 1546     2      0     0 [kloopd4]
+ 1561     2      0     0 [kloopd5]
+ 1584     2      0     0 [kloopd6]
+ 1599     2      0     0 [kloopd7]
+ 1615     2      0     0 [kloopd8]
+ 1631     2      0     0 [kloopd9]
+ 1657     2      0     0 [kloopd10]
+ 1673     2      0     0 [kloopd11]
+ 1735     2      0     0 [kjournald]
+ 1829     2      0     0 [kjournald]
+ 2045     2      0     0 [irq/35-1-0024]
+ 2371     2      0     0 [kloopd0]
+ 2453     1  55416  1104 fsp /mnt/base-us /mnt/us -o rw,nosuid,nodev,noatime,allow_other,umask=0,uid=0,gid=0,max_write=65536,max_readahead=65536,nonempty,hard_remove
+ 3258     1   3124   604 /bin/sh -e /proc/self/fd/11
+ 3328  3258   3124   372 sleep infinity
+ 3374     1  11044  2248 lipc-daemon -f -p /etc/lipc-daemon-props.conf -e /etc/lipc-daemon-events.conf
+ 3404     1   3124   600 /bin/sh -e /proc/self/fd/10
+ 3410     1   3124   600 /bin/sh -e /proc/self/fd/10
+ 3411     1  13240  1240 perfd
+ 3424     1  42108  3916 cmd -f
+ 3435     1  18872  5628 archive
+ 3442     1  23728  6284 todo
+ 3443     1  17164  3848 volumd -f -d /dev/loop/0
+ 3448     1   3124   704 /bin/sh -e /proc/self/fd/10
+ 3450     1  17208  3504 rcm
+ 3453     1  10320  1360 stackdumpd
+ 3458     1  34380  5160 powerd -f
+ 3461     1   3124   584 /bin/sh -e /proc/self/fd/10
+ 3466     1   3124   620 /bin/sh -e /proc/self/fd/10
+ 3468     1  15728  3016 dpmd
+ 3472     1   3124   600 /bin/sh -e /proc/self/fd/10
+ 3475     1   3124   600 /bin/sh -e /proc/self/fd/10
+ 3478     1  20884  4628 appmgrd
+ 3481     1  36624  3660 btfd -f
+ 3499     1  45036  6804 tmd -f
+ 3500     1  32500  2804 deviced -f
+ 3504     1   3124   600 /bin/sh -e /proc/self/fd/10
+ 3511     1   3124   600 /bin/sh -e /proc/self/fd/10
+ 3645     1   9752  2600 dynconfig
+ 3661     1  76000  4320 wifid -f
+ 3680  3448  18540  2984 /usr/bin/playermgr
+ 3681  3448   3128   480 logger
+ 3883  3461   6248  1112 lipc-wait-event com.lab126.playermgr playermgrStarted
+ 4554     1   7720  1728 lxinit blanket -t screensaver langpicker blankwindow
+ 4604  4554  17048  6912 Xorg -nolisten tcp +bs -ardelay 0 -arinterval 0
+ 5840  4554  40252  9384 awesome
+ 5841  4554  29596  9196 blanket -t screensaver langpicker blankwindow
+ 5963     1  17072  2224 /usr/bin/tts/IvonaEinkOrchestratorDaemon
+ 6986     1  31908 10024 kb
+ 7338     1  21868  3400 contentpackd -f
+ 7373     1   3124   668 /bin/sh -e /proc/self/fd/10
+ 7936     1   3124   816 /bin/sh /etc/upstart/framework
+ 8252     1   5024  2112 wpa_supplicant -t -c /etc/wpa_supplicant.conf -i wlan0 -d -s -D nl80211
+13639     1  50124  3520 pmond -f
+13649     1   3124   668 /bin/sh -e /proc/self/fd/11
+13653     1   3124   668 /bin/sh -e /proc/self/fd/11
+13655     1   3124   668 /bin/sh -e /proc/self/fd/11
+13671     1   3124   668 /bin/sh -e /proc/self/fd/10
+13702     1   3124   668 /bin/sh -e /proc/self/fd/10
+13754     1   3124   444 /bin/sh -e -c exec fastmetrics 2>&1 | logger /bin/sh
+13762 13754  43216  5824 fastmetrics
+13763 13754   3128   712 logger
+14730     1   3256   888 /bin/sh -e /proc/self/fd/10
+14858     2      0     0 [kworker/0:2]
+15432     2      0     0 [kworker/1:2]
+15799     2      0     0 [kworker/u4:0]
+17622     2      0     0 [kworker/u5:3]
+18548     2      0     0 [kworker/0:1]
+19055     2      0     0 [kworker/0:0]
+19532     2      0     0 [wl_event_handle]
+19533     2      0     0 [dhd_watchdog_th]
+19534     2      0     0 [dhd_dpc]
+19535     2      0     0 [dhd_rxf]
+19664     1   3124    80 udhcpc -R -n -t 20 -T 1 -S 1485 -p /var/run/udhcpc.wlan0.pid -i wlan0
+19752     2      0     0 [kworker/u5:14]
+19983     1   6252  1216 lipc-wait-event -m com.lab126.powerd *
+20044     2      0     0 [kworker/u4:1]
+20054  1258   2336   556 udevd --daemon
+20055  1258   2336   556 udevd --daemon
+20074     1   1168    52 /mnt/us/jobman/bin/dropbearmulti dropbear -R -H/mnt/us -p22 -lusb0 -Ykindle
+20869     2      0     0 [kworker/u4:2]
+20872     2      0     0 [kworker/1:1]
+20880     2      0     0 [kworker/u5:0]
+20889     2      0     0 [kworker/0:3]
+20917     2      0     0 [kworker/u5:1]
+20918     2      0     0 [kworker/u5:2]
+20926     2      0     0 [kworker/u5:4]
+20927     2      0     0 [kworker/u5:5]
+20928     2      0     0 [kworker/u5:6]
+20930     2      0     0 [kworker/u5:7]
+20931     2      0     0 [kworker/u5:8]
+20932     2      0     0 [kworker/u5:9]
+20933     2      0     0 [kworker/u5:10]
+20934     2      0     0 [kworker/u5:11]
+20935     2      0     0 [kworker/u5:12]
+20936     2      0     0 [kworker/u5:13]
+20937     2      0     0 [kworker/u5:15]
+20938     2      0     0 [kworker/u5:16]
+20939     2      0     0 [kworker/u5:17]
+21002     2      0     0 [kworker/0:4]
+21021 20074   1168   528 /mnt/us/jobman/bin/dropbearmulti dropbear -R -H/mnt/us -p22 -lusb0 -Ykindle -2 15
+21022 21021   3124   704 sh /mnt/us/custom/custom-mode.sh survey
+21032 21022   3124   436 sh -c ps -o pid,ppid,vsz,rss,args 2>/dev/null || ps
+21033 21032   5720   952 ps -o pid,ppid,vsz,rss,args
+===== grep -H -E '^(start|stop) on|respawn' /etc/upstart/*.conf
+/etc/upstart/ace_eventmgr.conf:start on started lab126
+/etc/upstart/ace_eventmgr.conf:stop on stopping lab126
+/etc/upstart/ace_eventmgr.conf:# respawn once on abnormal exit.
+/etc/upstart/ace_eventmgr.conf:respawn
+/etc/upstart/ace_messaging_service.conf:start on started ace_eventmgr
+/etc/upstart/ace_messaging_service.conf:stop on stopping ace_eventmgr
+/etc/upstart/ace_messaging_service.conf:# respawn once on abnormal exit.
+/etc/upstart/ace_messaging_service.conf:respawn
+/etc/upstart/acedropboxd.conf:start on started lab126
+/etc/upstart/acedropboxd.conf:stop on stopping lab126
+/etc/upstart/acedropboxd.conf:# respawn once on abnormal exit.
+/etc/upstart/acedropboxd.conf:respawn
+/etc/upstart/appmgrd.conf:start on started lab126
+/etc/upstart/appmgrd.conf:stop on stopping lab126
+/etc/upstart/appmgrd.conf:respawn 
+/etc/upstart/archive.conf:start on started lab126
+/etc/upstart/archive.conf:stop on stopping lab126
+/etc/upstart/archive.conf:respawn
+/etc/upstart/asr.conf:start on start-asr
+/etc/upstart/asr.conf:stop on stopping x or stopping audiomgrd or stop-asr or audio_device_disconnected or stopping acsbtfd
+/etc/upstart/asr_bt_reboot.conf:start on started lab126_gui and winmgr_ready or trigger_asr_bt_reboot
+/etc/upstart/asr_bt_userstore.conf:start on user_store_available
+/etc/upstart/asr_setup.conf:start on blanket_loaded_langpicker or audio_device_detected or langpicker_load_complete or user_store_available
+/etc/upstart/asr_setup.conf:stop on stopping x
+/etc/upstart/audiomgrd.conf:stop on stopping acsbtfd
+/etc/upstart/audiomgrd.conf:respawn
+/etc/upstart/battery.conf:start on display_ready and mounted_userstore
+/etc/upstart/bootactions.conf:start on (x_setup_ready or start_bootactions) and ekart_ready
+/etc/upstart/bootactions.conf:stop on stopping x
+/etc/upstart/bootactions_monitor.conf:start on (stopped bootactions RESULT!=ok)
+/etc/upstart/bootactions_monitor.conf:# If X is also already going down then we don't want to respawn or reboot
+/etc/upstart/bootactions_monitor.conf:stop on stopping x
+/etc/upstart/btd.conf:respawn
+/etc/upstart/btfd.conf:start on started lab126
+/etc/upstart/btfd.conf:stop on stopping lab126
+/etc/upstart/btfd.conf:respawn
+/etc/upstart/cgroups.conf:start on started system_setup
+/etc/upstart/chk_enc_errors.conf:start on started lab126_gui and started pillow
+/etc/upstart/chk_enc_errors.conf:stop on stopping lab126_gui
+/etc/upstart/chroot.conf:start on framework_ready
+/etc/upstart/clickstream_logging.conf:start on acs_helper_ready
+/etc/upstart/cmd.conf:start on started lab126
+/etc/upstart/cmd.conf:stop on stopping lab126
+/etc/upstart/cmd.conf:respawn
+/etc/upstart/console.conf:start on started system 
+/etc/upstart/console.conf:respawn
+/etc/upstart/contentpack_fonts_dependency.conf:start on started lab126_gui
+/etc/upstart/contentpack_fonts_dependency.conf:stop on stopping lab126_gui
+/etc/upstart/contentpackd.conf:start on started lab126_gui
+/etc/upstart/contentpackd.conf:stop on stopping lab126_gui
+/etc/upstart/contentpackd.conf:respawn
+/etc/upstart/cron.conf:start on started system
+/etc/upstart/cron.conf:stop on stopping system
+/etc/upstart/cron.conf:respawn
+/etc/upstart/dbus.conf:start on devcap_ready and ( session_keeper_ready or session_keeper_skipped )
+/etc/upstart/dbus.conf:stop on stopping system_setup
+/etc/upstart/dbus.conf:respawn
+/etc/upstart/dbus.conf:# respawn or stop/start requires PID file to be gone.
+/etc/upstart/demd.conf:start on dbus_ready
+/etc/upstart/demd.conf:stop on stopping lab126
+/etc/upstart/demd.conf:respawn
+/etc/upstart/devcap.conf:start on started system_setup
+/etc/upstart/deviced.conf:start on started powerd
+/etc/upstart/deviced.conf:stop on stopping powerd
+/etc/upstart/deviced.conf:respawn
+/etc/upstart/display.conf:start on mounted_varLocal 
+/etc/upstart/dpmd.conf:start on started lab126
+/etc/upstart/dpmd.conf:stop on stopping lab126
+/etc/upstart/dpmd.conf:respawn
+/etc/upstart/dynconfig.conf:start on started lab126
+/etc/upstart/dynconfig.conf:stop on stopping lab126
+/etc/upstart/dynconfig.conf:respawn
+/etc/upstart/eink_ttsd.conf:start on start-asr or start-ttsd
+/etc/upstart/eink_ttsd.conf:stop on stopping asr or stop-ttsd or stopping acsbtfd
+/etc/upstart/eink_ttsd.conf:respawn
+/etc/upstart/ekart_setup.conf:start on mounted_userstore and x_setup_ready and started powerd
+/etc/upstart/ekart_setup.conf:stop on stopping filesystems
+/etc/upstart/fastmetrics.conf:start on framework_ready
+/etc/upstart/fastmetrics.conf:stop on stopping framework
+/etc/upstart/fastmetrics.conf:respawn
+/etc/upstart/ffsd.conf:start on langpicker_ready
+/etc/upstart/ffsd.conf:stop on stopping lab126
+/etc/upstart/filesystems.conf:start on started system and loaded_fuse and started syslog 
+/etc/upstart/filesystems_keys.conf:start on started filesystems
+/etc/upstart/filesystems_keys.conf:stop on stopping filesystems
+/etc/upstart/filesystems_nh.conf:start on mounted_varLocal and started filesystems_pdata
+/etc/upstart/filesystems_nh.conf:stop on stopping filesystems
+/etc/upstart/filesystems_pdata.conf:start on started filesystems_keys
+/etc/upstart/filesystems_pdata.conf:stop on stopping filesystems
+/etc/upstart/filesystems_setup.conf:start on started filesystems_userstore and started filesystems_var_local
+/etc/upstart/filesystems_setup.conf:stop on stopping filesystems
+/etc/upstart/filesystems_userstore.conf:start on started filesystems_nh and ( skip_tee_supplicant or started tee-supplicant) # and display_ready
+/etc/upstart/filesystems_userstore.conf:stop on stopping filesystems
+/etc/upstart/filesystems_var_local.conf:start on started sys_flags and ( skip_tee_supplicant or started tee-supplicant)
+/etc/upstart/filesystems_var_local.conf:stop on stopping filesystems
+/etc/upstart/framework.conf:start on contentpack_font_ready
+/etc/upstart/framework.conf:stop on stopping lab126_gui
+/etc/upstart/framework.conf:  # check here so we don't engage respawning
+/etc/upstart/framework_setup.conf:start on started framework
+/etc/upstart/framework_setup.conf:stop on stopping framework
+/etc/upstart/fuelgauge.conf:start on started filesystems
+/etc/upstart/home_wait.conf:start on dbus_ready
+/etc/upstart/iohwlogs.conf:start on started filesystems_var_local
+/etc/upstart/ipcservicemanager.conf:start on started system_setup
+/etc/upstart/ipcservicemanager.conf:stop on stopping system_setup
+/etc/upstart/ipcservicemanager.conf:respawn
+/etc/upstart/juno-acs-helper.conf:start on framework_ready
+/etc/upstart/juno-acs-helper.conf:stop on stopping framework
+/etc/upstart/juno-acs-helper.conf:# respawn once on abnormal exit.
+/etc/upstart/juno-acs-helper.conf:respawn
+/etc/upstart/kb.conf:start on started lab126_gui or started langpicker
+/etc/upstart/kb.conf:stop on stopping lab126_gui
+/etc/upstart/kb.conf:# successful exit on return 0 else daemon is respawned
+/etc/upstart/kb.conf:# respawn once on abnormal exit. If there is a second abnormal exit within
+/etc/upstart/kb.conf:# an hour, respawn attempts will cease and the process will be stopped.
+/etc/upstart/kb.conf:respawn limit 1 3600
+/etc/upstart/kfxreader.conf:start on started lab126_gui
+/etc/upstart/kfxreader.conf:stop on stopping lab126_gui
+/etc/upstart/kfxreader.conf:start on framework_ready
+/etc/upstart/kfxreader.conf:stop on stopping x
+/etc/upstart/kfxreader.conf:stop on stopping framework
+/etc/upstart/kfxreader.conf:respawn
+/etc/upstart/kfxview.conf:start on started lab126_gui
+/etc/upstart/kfxview.conf:stop on stopping lab126_gui
+/etc/upstart/kfxview.conf:start on framework_ready
+/etc/upstart/kfxview.conf:stop on stopping x
+/etc/upstart/kfxview.conf:stop on stopping framework
+/etc/upstart/kfxview.conf:respawn
+/etc/upstart/kindle.conf:start on started poll_daemons and started kb and started pillow and started cmd
+/etc/upstart/kmc.conf:start on framework_ready
+/etc/upstart/kmc.conf:stop on stopping framework
+/etc/upstart/kppmainapp.conf:start on started lab126_gui
+/etc/upstart/kppmainapp.conf:stop on stopping lab126_gui
+/etc/upstart/kppmainapp.conf:start on framework_ready
+/etc/upstart/kppmainapp.conf:stop on stopping x
+/etc/upstart/kppmainapp.conf:stop on stopping framework
+/etc/upstart/kppmainapp.conf:respawn
+/etc/upstart/lab126.conf:start on started system_setup_after_shpm and started demd
+/etc/upstart/lab126.conf:stop on stopping dbus or ota-update
+/etc/upstart/lab126_gui.conf:start on n_ready and langpicker_ready and ekart_ready
+/etc/upstart/lab126_gui.conf:stop on stopping x or ota-update
+/etc/upstart/lab126_gui.conf:        # Sleep to avoid respawning too fast and causing reboot
+/etc/upstart/lab126_gui_monitor.conf:start on (stopped kb RESULT!=ok) or (stopped framework RESULT!=ok) or (stopped framework_setup RESULT!=ok)
+/etc/upstart/lab126_gui_monitor.conf:# If X is also already going down then we don't want to respawn or reboot
+/etc/upstart/lab126_gui_monitor.conf:stop on stopping x
+/etc/upstart/lab126_gui_setup.conf:start on framework_ready and started kb and started pillow
+/etc/upstart/langpicker.conf:start on x_setup_ready and blanket_loaded_langpicker and bootactions_ready
+/etc/upstart/langpicker.conf:stop on stopping x
+/etc/upstart/last_debug_info.conf:start on started filesystems_var_local
+/etc/upstart/lipcd.conf:start on started dbus
+/etc/upstart/lipcd.conf:stop on stopping dbus or ota-update
+/etc/upstart/lipcd.conf:respawn
+/etc/upstart/logmgr.conf:start on started ace_messaging_service
+/etc/upstart/logmgr.conf:stop on stopping ace_messaging_service
+/etc/upstart/logmgr.conf:# respawn once on abnormal exit.
+/etc/upstart/logmgr.conf:respawn
+/etc/upstart/migrate_db.conf:start on migrate_DB
+/etc/upstart/migrate_db.conf:stop on stopping filesystems
+/etc/upstart/minerva_service.conf:start on started lab126
+/etc/upstart/minerva_service.conf:stop on stopping lab126
+/etc/upstart/minerva_service.conf:# respawn once on abnormal exit.
+/etc/upstart/minerva_service.conf:respawn
+/etc/upstart/minervad.conf:start on dbus_ready
+/etc/upstart/minervad.conf:stop on stopping lab126
+/etc/upstart/minervad.conf:respawn
+/etc/upstart/minervaproxy.conf:start on started minerva_service
+/etc/upstart/minervaproxy.conf:stop on stopping minerva_service
+/etc/upstart/modules.conf:start on mounted_fs_loopbacks
+/etc/upstart/monitor_wand_threads.conf:start on started wand
+/etc/upstart/monitor_wand_threads.conf:stop on stopping lab126
+/etc/upstart/n_setup.conf:start on mounted_nh
+/etc/upstart/n_setup.conf:stop on stopping filesystems_nh
+/etc/upstart/network.conf:start on started system
+/etc/upstart/network.conf:stop on stopping system
+/etc/upstart/otaupd.conf:start on started lab126
+/etc/upstart/otaupd.conf:stop on stopping lab126
+/etc/upstart/otaupd.conf:respawn
+/etc/upstart/otav3.conf:start on started lab126 and ekart_ready
+/etc/upstart/otav3.conf:stop on stopping lab126
+/etc/upstart/otav3.conf:respawn
+/etc/upstart/perfd.conf:start on dbus_ready
+/etc/upstart/perfd.conf:stop on stopping lab126
+/etc/upstart/perfd.conf:respawn
+/etc/upstart/phd.conf:start on started cmd
+/etc/upstart/phd.conf:stop on stopping cmd
+/etc/upstart/phd.conf:respawn
+/etc/upstart/pillow.conf:start on started lab126_gui or start_pillow
+/etc/upstart/pillow.conf:stop on stopping lab126_gui
+/etc/upstart/pillow.conf:respawn
+/etc/upstart/playermgr.conf:start on started lab126
+/etc/upstart/playermgr.conf:stop on stopping lab126
+/etc/upstart/playermgr.conf:respawn
+/etc/upstart/playermgr_limit.conf:start on started lab126
+/etc/upstart/playermgr_limit.conf:stop on stopping lab126
+/etc/upstart/playermgr_limit.conf:respawn
+/etc/upstart/poll_daemons.conf:start on framework_ready
+/etc/upstart/poll_daemons.conf:stop on stopping framework
+/etc/upstart/poll_daemons.conf:respawn
+/etc/upstart/powerd.conf:start on started lab126
+/etc/upstart/powerd.conf:stop on stopping lab126
+/etc/upstart/powerd.conf:respawn
+/etc/upstart/prereg.conf:start on mounted_varLocal
+/etc/upstart/prereg.conf:stop on stopping filesystems
+/etc/upstart/printklogs.conf:start on started filesystems_var_local
+/etc/upstart/progressivedownloads.conf:start on started lab126_gui
+/etc/upstart/progressivedownloads.conf:stop on stopping lab126_gui
+/etc/upstart/progressivedownloads.conf:start on framework_ready
+/etc/upstart/progressivedownloads.conf:stop on stopping x
+/etc/upstart/progressivedownloads.conf:stop on stopping framework
+/etc/upstart/progressivedownloads.conf:respawn
+/etc/upstart/rcm.conf:start on started lab126
+/etc/upstart/rcm.conf:stop on stopping lab126
+/etc/upstart/rcm.conf:respawn
+/etc/upstart/recevent.conf:start on started system
+/etc/upstart/recevent.conf:respawn
+/etc/upstart/register_oobe.conf:start on bootactions_ready
+/etc/upstart/scanner.conf:start on framework_ready
+/etc/upstart/scanner.conf:stop on stopping framework
+/etc/upstart/scanner.conf:respawn
+/etc/upstart/shutdown.conf:start on runlevel [06]
+/etc/upstart/splash.conf:start on start_splash
+/etc/upstart/splash.conf:stop on stopping lab126_gui
+/etc/upstart/sshd.conf:start on started system
+/etc/upstart/sshd.conf:stop on (stopping system or ota-update)
+/etc/upstart/sshd.conf:respawn
+/etc/upstart/stackdumpd.conf:start on started lab126
+/etc/upstart/stackdumpd.conf:stop on stopping lab126
+/etc/upstart/stackdumpd.conf:respawn
+/etc/upstart/statusbar.conf:start on started lab126_gui or started langpicker
+/etc/upstart/statusbar.conf:stop on stopping lab126_gui
+/etc/upstart/statusbar.conf:respawn
+/etc/upstart/stored.conf:start on framework_ready
+/etc/upstart/stored.conf:stop on stopping x
+/etc/upstart/stored.conf:stop on stopping framework
+/etc/upstart/stored.conf:respawn
+/etc/upstart/stored.conf:    respawn_script $UPSTART_JOB "com.lab126.stored"
+/etc/upstart/stylus.conf:start on mounted_varLocal 
+/etc/upstart/sys_flags.conf:start on started filesystems_pdata
+/etc/upstart/sys_flags.conf:stop on stopping filesystems
+/etc/upstart/sysctl.conf:start on started lab126
+/etc/upstart/sysctl.conf:stop on stopping lab126
+/etc/upstart/sysctl.conf:# respawn once on abnormal exit.
+/etc/upstart/sysctl.conf:respawn
+/etc/upstart/syslog.conf:start on started system
+/etc/upstart/syslog.conf:respawn
+/etc/upstart/system.conf:start on startup
+/etc/upstart/system_cramfs_loopbacks.conf:start on started system and started syslog
+/etc/upstart/system_cramfs_loopbacks.conf:stop on stopping system
+/etc/upstart/system_monitor.conf:start on (stopped modules RESULT!=ok) or (stopped display RESULT!=ok) or (stopped battery RESULT!=ok) or (stopped prereg RESULT!=ok) or (stopped filesystems RESULT!=ok) or (stopped filesystems_var_local RESULT!=ok) or (stopped filesystems_pdata RESULT!=ok) or (stopped filesystems_userstore RESULT!=ok) or (stopped filesystems_keys RESULT!=ok) or (stopped filesystems_setup RESULT!=ok) or (stopped network RESULT!=ok) or (stopped system)
+/etc/upstart/system_setup.conf:start on battery_ready and loaded_touch and ( loaded_ppp_async or loaded_cdc_ncm ) and ( loaded_whitney_button or loaded_mxc_keyb or loaded_fakekey ) and started filesystems_setup
+/etc/upstart/system_setup_after_shpm.conf:start on started system_setup
+/etc/upstart/system_setup_after_shpm.conf:stop on stopping filesystems
+/etc/upstart/tmd.conf:start on started cmd
+/etc/upstart/tmd.conf:stop on stopping cmd
+/etc/upstart/tmd.conf:respawn
+/etc/upstart/tmpfs_scan.conf:start on tmpfs_scan
+/etc/upstart/todo.conf:start on started lab126
+/etc/upstart/todo.conf:stop on stopping lab126
+/etc/upstart/todo.conf:respawn
+/etc/upstart/touch.conf:start on mounted_varLocal 
+/etc/upstart/ttsorchestrator.conf:start on started lab126 and ekart_ready
+/etc/upstart/ttsorchestrator.conf:stop on stopping lab126
+/etc/upstart/ttsorchestrator.conf:respawn
+/etc/upstart/usb_audio_setup.conf:start on started deviced and lipcd_started
+/etc/upstart/usb_audio_setup.conf:stop on (stopping deviced or stopping lipcd)
+/etc/upstart/usbnet-autostart.conf:start on (started volumd and started usbnetd)
+/etc/upstart/usbnet-autostart.conf:stop on stopping volumd
+/etc/upstart/usbnetd.conf:start on started lab126
+/etc/upstart/usbnetd.conf:stop on stopping lab126
+/etc/upstart/vnc.conf:start on lxinit_ready
+/etc/upstart/vnc.conf:stop on stopping x or ota-update
+/etc/upstart/vnc.conf:respawn
+/etc/upstart/volumd.conf:start on started lab126
+/etc/upstart/volumd.conf:stop on stopping lab126
+/etc/upstart/volumd.conf:respawn
+/etc/upstart/wand.conf:stop on stopping lab126
+/etc/upstart/wand.conf:respawn
+/etc/upstart/wandwrapper.conf:start on started lab126
+/etc/upstart/webreader.conf:start on contentpack_font_ready
+/etc/upstart/webreader.conf:stop on stopping lab126_gui
+/etc/upstart/webreader.conf:respawn
+/etc/upstart/whisperstore.conf:start on started lab126_gui
+/etc/upstart/whisperstore.conf:stop on stopping lab126_gui
+/etc/upstart/whisperstore.conf:start on framework_ready
+/etc/upstart/whisperstore.conf:stop on stopping framework
+/etc/upstart/whisperstore.conf:respawn
+/etc/upstart/wi.conf:start on started dynconfig and started dbus
+/etc/upstart/wi.conf:stop on stopping lab126
+/etc/upstart/wi.conf:respawn
+/etc/upstart/wifid.conf:start on started lab126
+/etc/upstart/wifid.conf:stop on stopping lab126
+/etc/upstart/wifid.conf:respawn
+/etc/upstart/wifim.conf:stop on stopping lab126
+/etc/upstart/wifis.conf:stop on stopping lab126
+/etc/upstart/x.conf:start on x_should_start
+/etc/upstart/x.conf:stop on stopping dbus or stop_x
+/etc/upstart/x_cleanup.conf:start on langpicker_ready
+/etc/upstart/x_monitor.conf:start on (stopped x RESULT!=ok) or (stopped x_setup RESULT!=ok) or (stopped langpicker RESULT!=ok)
+/etc/upstart/x_monitor.conf:stop on stopping dbus
+/etc/upstart/x_prelaunch.conf:start on start_x and started dynconfig and started dbus
+/etc/upstart/x_prelaunch.conf:stop on stopping x
+/etc/upstart/x_setup.conf:start on lxinit_ready
+/etc/upstart/x_setup.conf:stop on stopping x
+/etc/upstart/xasr.conf:start on start-xasr
+/etc/upstart/xasr.conf:stop on stopping stop-xasr or stopping acsbtfd
+/etc/upstart/zram_setup.conf:start on devcap_ready
+===== lipc-get-prop com.lab126.kaf frameworkStarted
+1
+===== ls /dev/input; cat /proc/bus/input/devices
+by-path
+event0
+event1
+event2
+event3
+event4
+event5
+event6
+event7
+event8
+mice
+I: Bus=0019 Vendor=0000 Product=0000 Version=0000
+N: Name="30370000.snvs:snvs-powerkey"
+P: Phys=snvs-pwrkey/input0
+S: Sysfs=/devices/platform/soc/30000000.aips-bus/30370000.snvs/30370000.snvs:snvs-powerkey/input/input0
+U: Uniq=
+H: Handlers=kbd event0 
+B: PROP=0
+B: EV=3
+B: KEY=100000 0 0 0
+
+I: Bus=0000 Vendor=0000 Product=0000 Version=0000
+N: Name="max77796-key"
+P: Phys=max77796-key/input0
+S: Sysfs=/devices/platform/3c.max77796/max77796-key/input/input1
+U: Uniq=
+H: Handlers=kbd event1 
+B: PROP=0
+B: EV=3
+B: KEY=100000 0 0 0
+
+I: Bus=0000 Vendor=0000 Product=0000 Version=0000
+N: Name="hall_sensor_disp"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input2
+U: Uniq=
+H: Handlers=event2 
+B: PROP=0
+B: EV=21
+B: SW=1
+
+I: Bus=0019 Vendor=0001 Product=0001 Version=0100
+N: Name="gpio-keys"
+P: Phys=gpio-keys/input0
+S: Sysfs=/devices/platform/gpio-keys/input/input3
+U: Uniq=
+H: Handlers=kbd event3 
+B: PROP=0
+B: EV=3
+B: KEY=2100 0 0 0
+
+I: Bus=0000 Vendor=0000 Product=0000 Version=0000
+N: Name="max44009_als"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input4
+U: Uniq=
+H: Handlers=event4 
+B: PROP=0
+B: EV=9
+B: ABS=100 0
+
+I: Bus=0000 Vendor=0000 Product=0000 Version=0000
+N: Name="max44009_als1"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input5
+U: Uniq=
+H: Handlers=event5 
+B: PROP=0
+B: EV=9
+B: ABS=100 0
+
+I: Bus=0018 Vendor=0000 Product=0000 Version=0000
+N: Name="bma2x2"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input6
+U: Uniq=
+H: Handlers=event6 
+B: PROP=0
+B: EV=9
+B: ABS=100 7
+
+I: Bus=0018 Vendor=0000 Product=0000 Version=0000
+N: Name="bma_interrupt"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input7
+U: Uniq=
+H: Handlers=event7 
+B: PROP=0
+B: EV=d
+B: REL=3c6
+B: ABS=3000000
+
+I: Bus=0000 Vendor=0000 Product=0000 Version=0000
+N: Name="cyttsp5_mt"
+P: Phys=1-0024/input0
+S: Sysfs=/devices/platform/soc/30800000.aips-bus/30a30000.i2c/i2c-1/1-0024/input/input8
+U: Uniq=
+H: Handlers=event8 
+B: PROP=2
+B: EV=f
+B: KEY=6420 0 0 0 0 0 0 0 0 0 0
+B: REL=0
+B: ABS=6608000 0
+
+===== cat /proc/fb
+0 mxc_epdc_fb
+===== lsmod
+Module                  Size  Used by
+usb_f_ecm              10309  1 
+g_ether                 5010  0 
+usb_f_rndis            24961  2 g_ether
+u_ether                12666  3 usb_f_ecm,usb_f_rndis,g_ether
+bcmdhd                650945  0 
+usb_f_mass_storage     51107  0 
+libcomposite           48895  4 usb_f_ecm,usb_f_rndis,g_ether,usb_f_mass_storage
+configfs               26509  5 usb_f_ecm,usb_f_rndis,libcomposite,usb_f_mass_storage
+cyttsp5_i2c             2569  0 
+bma2x2                 35571  0 
+bstclass                3300  2 bma2x2
+als1_max44009          19805  1 
+als_max44009           20195  2 als1_max44009
+falcon                 19628  0 
+mxc_epdc_v2_fb        138292  3 

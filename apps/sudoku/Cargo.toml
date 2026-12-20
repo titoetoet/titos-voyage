@@ -1,0 +1,27 @@
+[package]
+name = "sudoku"
+version = "0.1.0"
+edition = "2021"
+# Links the ui crate (AGPL-3.0, from Plato). The puzzles come from rumenx-sudoku (MIT,
+# https://github.com/RumenDamyanov/rust-sudoku).
+license = "AGPL-3.0-or-later"
+description = "Sudoku for the Kindle Oasis 3, on rumenx-sudoku"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "sudoku"
+path = "src/bin/sudoku.rs"
+
+[[bin]]
+name = "sudoku-emulator"
+path = "src/bin/sudoku-emulator.rs"
+required-features = ["emulator"]
+
+[features]
+emulator = ["ui/emulator"]
+
+[dependencies]
+ui = { path = "../../crates/ui" }
+rumenx-sudoku = "1.0.1"

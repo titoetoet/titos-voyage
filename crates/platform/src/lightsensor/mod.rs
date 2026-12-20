@@ -1,0 +1,15 @@
+mod kindle;
+
+use anyhow::Error;
+
+pub use self::kindle::KindleLightSensor;
+
+pub trait LightSensor {
+    fn level(&mut self) -> Result<u16, Error>;
+}
+
+impl LightSensor for u16 {
+    fn level(&mut self) -> Result<u16, Error> {
+        Ok(*self)
+    }
+}

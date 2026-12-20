@@ -1,0 +1,15 @@
+[package]
+name = "titos-calendar"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Calendar data for Titos and its apps: the Vietnamese lunar calendar, quotes of the day, events and reminders (Google Calendar's event model), iCalendar files, sync"
+
+[lib]
+name = "calendar"
+
+[dependencies]
+anyhow = "1.0.100"
+chrono = { version = "0.4.42", features = ["serde", "clock"], default-features = false }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"

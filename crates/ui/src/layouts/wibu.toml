@@ -1,0 +1,38 @@
+# Wibu: the dashboard's cards in a playful look. The banner (logo, the icon pack's drawing),
+# the "Reading" card, five shortcuts (icons alone), then on the left one card down to the
+# bottom, the library above books never opened (when there's room); on the right the week's
+# reading and a drawing under it. docs/titos/LAYOUTS.md says what each line means.
+name = "Wibu"
+description = "The dashboard's cards in a playful look, with the icon pack's drawings"
+style = "wibu"
+margin = 32
+gap = 20
+top = 6
+bottom = 12
+corner-art = true
+
+[[row]]
+height = 190
+gap = 10
+blocks = [{ kind = "banner" }]
+
+[[row]]
+height = 310
+blocks = [{ kind = "reading", heading = "Reading", art = "reading" }]
+
+[[row]]
+height = 140
+blocks = [{ kind = "shortcuts", icons-only = true, apps = ["calendar", "notes", "sudoku", "flashcards", "files"] }]
+
+[[row]]
+blocks = [
+  # 60% of the width less half the gap: the gap centered on the 60% line.
+  { kind = "card", width = 59.2, blocks = [
+    { kind = "library", filters = false },
+    { kind = "suggestions", min-height = 230 },
+  ] },
+  { kind = "column", blocks = [
+    { kind = "activity", height = 380, art = "insights" },
+    { kind = "art", art = "suggestions", min-height = 60 },
+  ] },
+]

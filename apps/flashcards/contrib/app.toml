@@ -1,0 +1,5 @@
+# Launcher entry (PLAN.md, step 3, not built yet): /var/local/flashcards/app.toml
+name = "Flashcards"
+description = "Thẻ ghi nhớ, lịch ôn FSRS"
+exec = "flashcards.sh"
+fullscreen = true

@@ -1,0 +1,1227 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Titos Reader UI v3 — Native Contents Drawer &amp; 4-Button Bar</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Standalone theme variables so this file opens cleanly in any browser via file:// */
+    :root {
+      --background: #f4f4f5;
+      --card: #ffffff;
+      --border: #e4e4e7;
+      --foreground: #18181b;
+      --muted-foreground: #52525b;
+      --primary: #18181b;
+      --primary-foreground: #ffffff;
+      --secondary: #f4f4f5;
+      --secondary-foreground: #18181b;
+      --success: #15803d;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #09090b;
+        --card: #18181b;
+        --border: #27272a;
+        --foreground: #f4f4f5;
+        --muted-foreground: #a1a1aa;
+        --primary: #f4f4f5;
+        --primary-foreground: #18181b;
+        --secondary: #27272a;
+        --secondary-foreground: #f4f4f5;
+        --success: #4ade80;
+      }
+    }
+
+    /* Offline minimal fallbacks if Tailwind CDN is unreachable */
+    body {
+      background: var(--background);
+      color: var(--foreground);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+    }
+
+    /* E-ink device canvas uses monochrome paper/ink palette inside the Kindle bezel */
+    .eink-paper {
+      background: #f6f5f0;
+      color: #111111;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .eink-surface {
+      background: #ffffff;
+      color: #111111;
+      border-color: #111111;
+    }
+    .eink-border {
+      border-color: #d6d4cd;
+    }
+    .eink-muted {
+      color: #5c5b57;
+    }
+    .eink-segment-track {
+      background: #ecebe5;
+    }
+    .eink-segment-idle {
+      color: #555450;
+      background: transparent;
+      border: 1.5px solid transparent;
+    }
+    .eink-segment-active {
+      background: #ffffff;
+      color: #111111;
+      border: 1.5px solid #111111;
+      box-shadow: 0 1px 0 rgba(0,0,0,0.08);
+    }
+    .eink-quiet-row {
+      background: #ecebe5;
+      color: #111111;
+      border: 1.5px solid transparent;
+    }
+    .eink-pill-active {
+      background: #111111;
+      color: #ffffff;
+      border: 1.5px solid #111111;
+    }
+    .eink-shadow {
+      box-shadow: 0 6px 0 rgba(0, 0, 0, 0.10);
+    }
+    .eink-drawer-shadow {
+      box-shadow: 6px 0 0 rgba(0, 0, 0, 0.10);
+    }
+    .eink-scrim {
+      background: rgba(17, 17, 17, 0.24);
+    }
+
+    /* Dark mode inside Kindle bezel */
+    .eink-paper.dark-mode {
+      background: #141414;
+      color: #ededed;
+    }
+    .eink-paper.dark-mode .eink-surface {
+      background: #1b1b1b;
+      color: #ededed;
+      border-color: #6b6b6b;
+    }
+    .eink-paper.dark-mode .eink-border {
+      border-color: #3a3a3a;
+    }
+    .eink-paper.dark-mode .eink-muted {
+      color: #a3a3a3;
+    }
+    .eink-paper.dark-mode .eink-segment-track {
+      background: #262626;
+    }
+    .eink-paper.dark-mode .eink-segment-idle {
+      color: #a3a3a3;
+      background: transparent;
+      border-color: transparent;
+    }
+    .eink-paper.dark-mode .eink-segment-active {
+      background: #ededed;
+      color: #141414;
+      border: 1.5px solid #ededed;
+      box-shadow: none;
+    }
+    .eink-paper.dark-mode .eink-quiet-row {
+      background: #262626;
+      color: #ededed;
+    }
+    .eink-paper.dark-mode .eink-pill-active {
+      background: #ededed;
+      color: #141414;
+      border-color: #ededed;
+    }
+    .eink-paper.dark-mode .eink-shadow {
+      box-shadow: 0 5px 0 rgba(255,255,255,0.08);
+    }
+    .eink-paper.dark-mode .eink-drawer-shadow {
+      box-shadow: 6px 0 0 rgba(255,255,255,0.06);
+    }
+    .eink-paper.dark-mode .eink-scrim {
+      background: rgba(0, 0, 0, 0.45);
+    }
+
+    /* Realistic Kindle Oasis bezel */
+    .oasis-bezel {
+      background: linear-gradient(145deg, #27272a, #18181b);
+      box-shadow: 0 18px 42px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.08);
+    }
+    .book-font-libertinus { font-family: Georgia, "Times New Roman", serif; }
+    .book-font-notoserif { font-family: "Palatino Linotype", "Book Antiqua", Palatino, serif; }
+    .book-font-notosans { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .book-font-bookerly { font-family: Cambria, Cochin, Georgia, serif; }
+    .book-font-literata { font-family: "Iowan Old Style", Georgia, serif; }
+    .book-font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+    /* Contrast themes */
+    .contrast-high { filter: contrast(1.35); }
+    .contrast-low { opacity: 0.74; }
+
+    /* Real glyph embolden: affects text ONLY, never illustrations */
+    .real-weight-0 { font-weight: 300; -webkit-text-stroke: 0px; }
+    .real-weight-1 { font-weight: 400; -webkit-text-stroke: 0px; }
+    .real-weight-2 { font-weight: 500; -webkit-text-stroke: 0.2px currentColor; }
+    .real-weight-3 { font-weight: 600; -webkit-text-stroke: 0.45px currentColor; }
+    .real-weight-4 { font-weight: 700; -webkit-text-stroke: 0.65px currentColor; }
+
+    /* Custom range slider for e-ink */
+    input[type="range"].eink-range {
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+      cursor: pointer;
+    }
+    input[type="range"].eink-range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 9999px;
+      background: #ffffff;
+      border: 2.5px solid #111111;
+      margin-top: -5px;
+    }
+    .dark-mode input[type="range"].eink-range::-webkit-slider-thumb {
+      background: #1b1b1b;
+      border-color: #ededed;
+    }
+    input[type="range"].eink-range::-webkit-slider-runnable-track {
+      height: 5px;
+      border-radius: 9999px;
+      background: #c8c6be;
+    }
+    .dark-mode input[type="range"].eink-range::-webkit-slider-runnable-track {
+      background: #444444;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased min-h-screen">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-5">
+
+    <!-- Top Header & Controls -->
+    <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-4 border-b border-[var(--border)]">
+      <div>
+        <div class="flex items-center gap-2.5 flex-wrap">
+          <h1 class="text-lg sm:text-xl font-semibold tracking-tight">Titos Reader UI v3 — Ngăn Contents Native &amp; Thanh đáy 4 nút</h1>
+          <span class="text-xs px-2 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">Kindle Oasis 3 · 300 DPI</span>
+        </div>
+        <p class="text-xs sm:text-sm text-[var(--muted-foreground)] mt-1">
+          Thay thế 3 trang HTML Blitz chậm chạp bằng <strong>Contents Side Drawer</strong> native (gộp <code>Chapters · Bookmarks · Notes</code>), đồng thời rút gọn thanh đáy xuống còn đúng <strong>4 nút</strong>: <code>Contents · Aa · Light · More</code>.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <div class="inline-flex rounded-lg p-0.5 bg-[var(--card)] border border-[var(--border)]">
+          <button id="btn-orient-portrait" onclick="setOrientation('portrait')" class="px-3 py-1.5 rounded-md font-medium transition">Dọc (1264×1680)</button>
+          <button id="btn-orient-landscape" onclick="setOrientation('landscape')" class="px-3 py-1.5 rounded-md font-medium transition">Ngang (1680×1264)</button>
+        </div>
+
+        <button id="qj-contents" onclick="quickJump('contents')" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] transition font-medium">Mở Contents</button>
+        <button id="qj-layout" onclick="quickJump('layout')" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] transition font-medium">Aa · Layout</button>
+        <button id="qj-font" onclick="quickJump('font')" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] transition font-medium">Aa · Font</button>
+        <button id="qj-theme" onclick="quickJump('theme')" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] transition font-medium">Aa · Theme</button>
+        <button id="qj-read" onclick="quickJump('read')" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] transition font-medium">Đóng hết / Đọc</button>
+      </div>
+    </div>
+
+    <!-- Main 2-column area -->
+    <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+
+      <!-- Left: Kindle Oasis 3 Interactive Simulator -->
+      <div class="xl:col-span-7 flex flex-col items-center">
+        <div class="w-full max-w-[640px] mb-3 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-xs">
+          <div class="flex items-center gap-2">
+            <span class="text-[var(--muted-foreground)]">Trạng thái:</span>
+            <span id="status-readout" class="font-semibold">Contents Drawer (Chapters · Trang 1/2)</span>
+          </div>
+          <div class="font-medium text-[var(--success)]">Native Drawer ~10 ms · 4 nút đáy · 0% trùng</div>
+        </div>
+
+        <!-- Kindle Oasis Bezel -->
+        <div id="bezel" class="oasis-bezel rounded-[28px] p-3.5 sm:p-4 flex items-center gap-3 transition-all duration-200 select-none">
+          <div id="screen" class="eink-paper relative overflow-hidden rounded-[8px] border border-black/40 flex flex-col justify-between transition-all duration-200" style="width: 442px; height: 588px;">
+            <div id="book-layer" onclick="onBookTap(event)" class="absolute inset-0 overflow-hidden cursor-pointer flex flex-col">
+              <div id="book-content" class="w-full h-full overflow-hidden flex flex-col"></div>
+            </div>
+
+            <div id="top-chrome" class="relative z-20 transition-opacity duration-150"></div>
+            <div id="drawer-layer" class="absolute inset-0 z-30 pointer-events-none"></div>
+            <div id="overlay-layer" class="absolute inset-0 z-40 pointer-events-none"></div>
+            <div id="bottom-chrome" class="relative z-20 mt-auto transition-opacity duration-150"></div>
+          </div>
+
+          <!-- Oasis physical grip & 2 page-turn buttons -->
+          <div id="oasis-grip" class="hidden sm:flex flex-col items-center justify-center gap-5 w-8 py-6">
+            <button title="Trang trước (nút cứng — lật trang sách hoặc trang danh sách Contents)" onclick="onPhysicalButton(-1)" class="w-3.5 h-12 rounded-full bg-zinc-700 hover:bg-zinc-600 active:bg-zinc-500 border border-zinc-500/40 transition"></button>
+            <div class="w-1.5 h-1.5 rounded-full bg-zinc-600"></div>
+            <button title="Trang sau (nút cứng — lật trang sách hoặc trang danh sách Contents)" onclick="onPhysicalButton(1)" class="w-3.5 h-12 rounded-full bg-zinc-700 hover:bg-zinc-600 active:bg-zinc-500 border border-zinc-500/40 transition"></button>
+          </div>
+        </div>
+
+        <p class="text-xs text-[var(--muted-foreground)] mt-2.5 text-center">
+          Thử: bấm <strong>Bookmark</strong> ở góc trên bên phải rồi vào tab <strong>Bookmarks</strong> trong ngăn Contents · bấm <strong>Ngang</strong> để xem Drawer chiếm 56% vẫn nhìn rõ trang sách · bấm nút cứng trên viền máy để lật trang mục lục!
+        </p>
+      </div>
+
+      <!-- Right: Architecture & Comparison Cards -->
+      <div class="xl:col-span-5 space-y-4">
+
+        <div class="rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 space-y-3">
+          <h2 class="text-sm font-semibold">Vì sao Contents Native tốt hơn cách render HTML cũ?</h2>
+          <div class="space-y-2.5 text-xs">
+            <div class="flex gap-2.5">
+              <span class="shrink-0 w-5 h-5 rounded-full bg-[var(--secondary)] flex items-center justify-center font-bold">1</span>
+              <div>
+                <div class="font-medium">Mở tức thì ~10 ms thay vì ~300 ms</div>
+                <p class="text-[var(--muted-foreground)] mt-0.5">
+                  Bản cũ sinh chuỗi HTML rồi khởi tạo hẳn một <code>Reader::from_html</code> thứ 2 (luồng Blitz mới, Stylo, Taffy, Parley, rasterizer). Vẽ native bằng <code>crates/ui/src/list.rs</code> hiện ngay lập tức và không đụng tới <code>history</code>.
+                </p>
+              </div>
+            </div>
+            <div class="flex gap-2.5">
+              <span class="shrink-0 w-5 h-5 rounded-full bg-[var(--secondary)] flex items-center justify-center font-bold">2</span>
+              <div>
+                <div class="font-medium">Phân trang chuẩn E-ink + Hỗ trợ nút cứng</div>
+                <p class="text-[var(--muted-foreground)] mt-0.5">
+                  Danh sách chia trang rõ ràng (<code>‹ 1 / 2 ›</code>), không cuộn lửng lơ; hỗ trợ bấm nút lật trang vật lý của Oasis để lật trang mục lục; tự nhảy đúng trang chứa chương đang đọc.
+                </p>
+              </div>
+            </div>
+            <div class="flex gap-2.5">
+              <span class="shrink-0 w-5 h-5 rounded-full bg-[var(--secondary)] flex items-center justify-center font-bold">3</span>
+              <div>
+                <div class="font-medium">Gộp Chapters · Bookmarks · Notes vào 1 ngăn</div>
+                <p class="text-[var(--muted-foreground)] mt-0.5">
+                  Tab đếm sẵn số lượng <code>Bookmarks (N)</code> và <code>Notes (N)</code> (hiển thị cả highlight lẫn ghi chú kèm theo), có nút xóa nhanh và màn hình báo trống lịch sự.
+                </p>
+              </div>
+            </div>
+            <div class="flex gap-2.5">
+              <span class="shrink-0 w-5 h-5 rounded-full bg-[var(--secondary)] flex items-center justify-center font-bold">4</span>
+              <div>
+                <div class="font-medium">Thanh đáy rút xuống còn 4 nút cực thoáng</div>
+                <p class="text-[var(--muted-foreground)] mt-0.5">
+                  <code>Contents · Aa · Light · More</code> — mỗi nút chiếm đúng 25% chiều ngang, dễ bấm trên màn 7 inch, không trùng lặp và không còn nút giả.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 space-y-2">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-semibold">Còn ở ngoài Thư viện (Home → BookMenu)?</h2>
+            <span class="text-xs px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">Lazy Load</span>
+          </div>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            Không pre-render hay lưu sẵn TOC vào <code>.metadata.json</code> (tránh phình dung lượng <code>/var/local</code> 232 MB và chậm <code>batch_import</code> lúc khởi động). Chỉ thêm 1 mục <strong>Contents</strong> trong menu nhấn giữ sách; khi bấm mới đọc lười XML mục lục từ EPUB (~15 ms) rồi mở bằng chính Drawer native này.
+          </p>
+        </div>
+
+        <div class="rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-semibold">Cấu trúc hoàn chỉnh (0% trùng lặp)</h2>
+            <span class="text-xs font-mono text-[var(--muted-foreground)]">v3 final</span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs border-collapse">
+              <tbody class="divide-y divide-[var(--border)]">
+                <tr>
+                  <td class="py-1.5 pr-3 font-medium whitespace-nowrap">TopBar</td>
+                  <td class="py-1.5 text-[var(--muted-foreground)]">Giờ · Wi-Fi · Pin · Back · Tiêu đề · Search · Bookmark</td>
+                </tr>
+                <tr>
+                  <td class="py-1.5 pr-3 font-medium whitespace-nowrap">Bottom Bar (4)</td>
+                  <td class="py-1.5 text-[var(--muted-foreground)]"><strong>Contents</strong> · <strong>Aa</strong> · <strong>Light</strong> · <strong>More</strong> (+ Scrubber tua trang)</td>
+                </tr>
+                <tr>
+                  <td class="py-1.5 pr-3 font-medium whitespace-nowrap">Contents Drawer</td>
+                  <td class="py-1.5 text-[var(--muted-foreground)]"><code>Chapters</code> · <code>Bookmarks</code> · <code>Notes</code> (highlight &amp; ghi chú, phân trang, xóa nhanh)</td>
+                </tr>
+                <tr>
+                  <td class="py-1.5 pr-3 font-medium whitespace-nowrap">Aa Sheet</td>
+                  <td class="py-1.5 text-[var(--muted-foreground)]"><code>Font</code> (inline, 7–26pt, Weight thật) · <code>Layout</code> (SVG 2×2) · <code>Theme</code> (Light/Dark + Contrast)</td>
+                </tr>
+                <tr>
+                  <td class="py-1.5 pr-3 font-medium whitespace-nowrap">Light Sheet</td>
+                  <td class="py-1.5 text-[var(--muted-foreground)]">Brightness · Warmth · Auto ON/OFF</td>
+                </tr>
+                <tr>
+                  <td class="py-1.5 pr-3 font-medium whitespace-nowrap">More (⋯)</td>
+                  <td class="py-1.5 text-[var(--muted-foreground)]">Rotate screen · Full refresh · Go to page… · Image dithering</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const FONTS = [
+      { name: 'Libertinus Serif', kind: 'Serif', cls: 'book-font-libertinus' },
+      { name: 'Noto Serif', kind: 'Serif', cls: 'book-font-notoserif' },
+      { name: 'Noto Sans', kind: 'Sans', cls: 'book-font-notosans' },
+      { name: 'Bookerly', kind: 'Serif · /fonts', cls: 'book-font-bookerly' },
+      { name: 'Literata', kind: 'Serif · /fonts', cls: 'book-font-literata' },
+      { name: 'Source Code Pro', kind: 'Mono', cls: 'book-font-mono' },
+    ];
+    const WEIGHTS = ['Light', 'Normal', 'Medium', 'Bold', 'Heavy'];
+    const LINE_HEIGHTS = [
+      { label: 'Tight', val: 1.15, gap: 3.5 },
+      { label: 'Normal', val: 1.35, gap: 5.5 },
+      { label: 'Relaxed', val: 1.55, gap: 7.5 },
+      { label: 'Wide', val: 1.80, gap: 9.5 },
+    ];
+    const MARGINS = [
+      { label: 'Narrow', mm: '3 mm', px: 14, inset: 2 },
+      { label: 'Medium', mm: '5 mm', px: 22, inset: 4 },
+      { label: 'Normal', mm: '8 mm', px: 30, inset: 6 },
+      { label: 'Wide', mm: '10 mm', px: 42, inset: 8 },
+    ];
+
+    const CHAPTERS = [
+      { id: 0, title: 'Lời nói đầu · Không ai điên cả', page: 5, level: 0 },
+      { id: 1, title: 'Phần I · Tâm lý học của sự giàu có', page: 14, level: 0, isPart: true },
+      { id: 2, title: 'Chương 1 · May mắn và rủi ro', page: 18, level: 1 },
+      { id: 3, title: 'Chương 2 · Không bao giờ là đủ', page: 29, level: 1 },
+      { id: 4, title: 'Chương 3 · Sự kỳ diệu của lãi kép', page: 38, level: 1 },
+      { id: 5, title: 'Chương 4 · Kiến trúc của sự tập trung', page: 42, level: 1 },
+      { id: 6, title: '4.1 · Chi phí ẩn của sự chú ý', page: 47, level: 2 },
+      { id: 7, title: '4.2 · Đọc sâu trên màn hình e-ink', page: 54, level: 2 },
+      { id: 8, title: 'Chương 5 · Giàu có vs Trở nên giàu có', page: 68, level: 1 },
+      { id: 9, title: 'Chương 6 · Cái đuôi dài chiến thắng', page: 89, level: 1 },
+      { id: 10, title: 'Phần II · Tự do và Biên độ an toàn', page: 112, level: 0, isPart: true },
+      { id: 11, title: 'Chương 7 · Tự do làm chủ thời gian', page: 118, level: 1 },
+      { id: 12, title: 'Chương 8 · Nghịch lý chiếc xe sang', page: 141, level: 1 },
+      { id: 13, title: 'Chương 9 · Sai lầm của sự dự báo', page: 169, level: 1 },
+      { id: 14, title: 'Chương 10 · Tiết kiệm không cần lý do', page: 196, level: 1 },
+      { id: 15, title: 'Chương 11 · Hợp lý tốt hơn duy lý', page: 224, level: 1 },
+      { id: 16, title: 'Chương 12 · Bất ngờ luôn xảy ra', page: 258, level: 1 },
+      { id: 17, title: 'Lời kết · Lịch sử ngắn gọn cho tương lai', page: 294, level: 0 },
+    ];
+
+    const state = {
+      orientation: 'portrait',
+      chromeVisible: true,
+      drawerOpen: true,
+      drawerTab: 'chapters',   // 'chapters' | 'bookmarks' | 'notes'
+      drawerPage: 0,
+      sheet: null,             // null | 'aa' | 'light'
+      aaTab: 'layout',         // 'font' | 'layout' | 'theme'
+      pickingFont: false,
+      moreOpen: false,
+      toast: null,
+      page: 42,
+      totalPages: 318,
+      fontIndex: 0,
+      fontSize: 13.0,
+      weight: 1,
+      lineHeightIndex: 1,
+      marginIndex: 2,
+      align: 'justify',
+      theme: 'default',
+      darkMode: false,
+      publisherStyles: true,
+      dither: false,
+      brightness: 14,
+      warmth: 8,
+      autoLight: true,
+      bookmarks: [
+        { page: 18, chapter: 'Chương 1 · May mắn và rủi ro', excerpt: 'Mọi kết quả tài chính đều có bóng dáng của may mắn và rủi ro song hành.' },
+        { page: 42, chapter: 'Chương 4 · Kiến trúc của sự tập trung', excerpt: 'Trên một màn hình mực điện tử, mỗi chi tiết thừa đều là tiếng ồn thị giác.' },
+        { page: 118, chapter: 'Chương 7 · Tự do làm chủ thời gian', excerpt: 'Dạng cổ tức cao nhất mà tiền bạc mang lại là quyền kiểm soát thời gian.' },
+      ],
+      notes: [
+        {
+          id: 1,
+          page: 29,
+          chapter: 'Chương 2 · Không bao giờ là đủ',
+          quote: 'Kỹ năng tài chính khó nhất là khiến cột mốc mục tiêu ngừng di chuyển.',
+          note: 'Ý cốt lõi: biết điểm dừng quan trọng hơn tối đa hóa lợi nhuận.',
+        },
+        {
+          id: 2,
+          page: 42,
+          chapter: 'Chương 4 · Kiến trúc của sự tập trung',
+          quote: 'Hành vi thì khó dạy ngay cả với những người rất thông minh.',
+          note: '',
+        },
+        {
+          id: 3,
+          page: 196,
+          chapter: 'Chương 10 · Tiết kiệm không cần lý do',
+          quote: 'Tiền tiết kiệm không gắn mục tiêu cụ thể là hàng rào chống lại những bất ngờ không thể lường trước.',
+          note: 'Quỹ dự phòng linh hoạt',
+        },
+      ],
+    };
+
+    const icons = {
+      back: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>`,
+      search: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>`,
+      bookmark: (f) => `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="${f ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>`,
+      more: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>`,
+      list: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>`,
+      sun: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`,
+      contrast: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>`,
+      close: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>`,
+      trash: `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>`,
+      chevRight: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18l6-6-6-6"/></svg>`,
+      chevLeft: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg>`,
+      check: `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>`,
+      wifi: `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></svg>`,
+      rotate: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>`,
+      refresh: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5"/></svg>`,
+      goto: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`,
+      alignLeft: `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h16M4 12h10M4 18h14"/></svg>`,
+      alignJustify: `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>`,
+      spacingIcon: (gap) => {
+        const y0 = 12 - gap;
+        const y1 = 12;
+        const y2 = 12 + gap;
+        return `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 ${y0}h16M4 ${y1}h16M4 ${y2}h12"/></svg>`;
+      },
+      marginIcon: (inset) => {
+        const x0 = 4 + inset;
+        const x1 = 20 - inset;
+        return `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2" stroke-width="1.4" opacity="0.45"/><path d="M${x0} 8h${x1-x0}M${x0} 12h${x1-x0}M${x0} 16h${Math.max(3, x1-x0-2)}" stroke-width="1.9"/></svg>`;
+      },
+    };
+
+    function currentChapterObj() {
+      let ch = CHAPTERS[0];
+      for (const c of CHAPTERS) {
+        if (c.page <= state.page) ch = c;
+      }
+      return ch;
+    }
+
+    function isPageBookmarked() {
+      return state.bookmarks.some(b => b.page === state.page);
+    }
+
+    function toggleBookmarkCurrent() {
+      const idx = state.bookmarks.findIndex(b => b.page === state.page);
+      if (idx >= 0) {
+        state.bookmarks.splice(idx, 1);
+        showToast(`Đã bỏ bookmark trang ${state.page}`);
+      } else {
+        const ch = currentChapterObj();
+        state.bookmarks.push({
+          page: state.page,
+          chapter: ch.title,
+          excerpt: `Đoạn trích tại trang ${state.page} — ${ch.title}.`,
+        });
+        state.bookmarks.sort((a, b) => a.page - b.page);
+        showToast(`Đã đánh dấu trang ${state.page}`);
+      }
+    }
+
+    function showToast(msg) {
+      state.toast = msg;
+      render();
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => { state.toast = null; render(); }, 1800);
+    }
+
+    function setOrientation(o) {
+      state.orientation = o;
+      state.drawerPage = 0;
+      render();
+    }
+
+    function quickJump(target) {
+      state.chromeVisible = true;
+      state.moreOpen = false;
+      state.pickingFont = false;
+      if (target === 'contents') {
+        state.sheet = null;
+        state.drawerOpen = true;
+      } else if (target === 'read') {
+        state.drawerOpen = false;
+        state.sheet = null;
+      } else {
+        state.drawerOpen = false;
+        state.sheet = 'aa';
+        state.aaTab = target;
+      }
+      render();
+    }
+
+    function openDrawer(tab) {
+      state.moreOpen = false;
+      state.sheet = null;
+      state.pickingFont = false;
+      if (state.drawerOpen && (!tab || state.drawerTab === tab)) {
+        state.drawerOpen = false;
+      } else {
+        state.drawerOpen = true;
+        if (tab) state.drawerTab = tab;
+        state.drawerPage = 0;
+      }
+      render();
+    }
+
+    function setDrawerTab(tab) {
+      state.drawerTab = tab;
+      state.drawerPage = 0;
+      render();
+    }
+
+    function pageSizeForDrawer() {
+      const isLand = state.orientation === 'landscape';
+      if (state.drawerTab === 'chapters') return isLand ? 6 : 9;
+      return isLand ? 3 : 5;
+    }
+
+    function totalDrawerPages() {
+      const len = state.drawerTab === 'chapters'
+        ? CHAPTERS.length
+        : state.drawerTab === 'bookmarks'
+          ? state.bookmarks.length
+          : state.notes.length;
+      return Math.max(1, Math.ceil(len / pageSizeForDrawer()));
+    }
+
+    function turnDrawerPage(delta) {
+      const maxP = totalDrawerPages() - 1;
+      state.drawerPage = Math.max(0, Math.min(maxP, state.drawerPage + delta));
+      render();
+    }
+
+    function onPhysicalButton(delta) {
+      if (state.drawerOpen) {
+        turnDrawerPage(delta);
+      } else {
+        turnPage(delta);
+      }
+    }
+
+    function jumpToPage(p, label) {
+      state.page = Math.max(1, Math.min(state.totalPages, p));
+      state.drawerOpen = false;
+      if (label) showToast(`Đã chuyển tới ${label}`);
+      else render();
+    }
+
+    function removeBookmark(page, e) {
+      e.stopPropagation();
+      state.bookmarks = state.bookmarks.filter(b => b.page !== page);
+      const maxP = totalDrawerPages() - 1;
+      if (state.drawerPage > maxP) state.drawerPage = maxP;
+      render();
+    }
+
+    function removeNote(id, e) {
+      e.stopPropagation();
+      state.notes = state.notes.filter(h => h.id !== id);
+      const maxP = totalDrawerPages() - 1;
+      if (state.drawerPage > maxP) state.drawerPage = maxP;
+      render();
+    }
+
+    function toggleChromeVisible() {
+      state.chromeVisible = !state.chromeVisible;
+      if (!state.chromeVisible) {
+        state.sheet = null;
+        state.moreOpen = false;
+        state.pickingFont = false;
+        state.drawerOpen = false;
+      }
+      render();
+    }
+
+    function onBookTap(e) {
+      if (state.moreOpen) { state.moreOpen = false; render(); return; }
+      if (state.sheet) { state.sheet = null; state.pickingFont = false; render(); return; }
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = (e.clientX - rect.left) / rect.width;
+      if (x < 0.2) turnPage(-1);
+      else if (x > 0.8) turnPage(1);
+      else toggleChromeVisible();
+    }
+
+    function turnPage(delta) {
+      state.page = Math.max(1, Math.min(state.totalPages, state.page + delta));
+      render();
+    }
+
+    function setSheet(s, tab) {
+      state.moreOpen = false;
+      state.drawerOpen = false;
+      state.pickingFont = false;
+      if (state.sheet === s && (!tab || state.aaTab === tab)) {
+        state.sheet = null;
+      } else {
+        state.sheet = s;
+        if (tab) state.aaTab = tab;
+      }
+      render();
+    }
+
+    function changeSize(delta) {
+      const next = Math.round((state.fontSize + delta) * 10) / 10;
+      state.fontSize = Math.max(7.0, Math.min(26.0, next));
+      render();
+    }
+
+    function renderBook() {
+      const font = FONTS[state.fontIndex];
+      const lh = LINE_HEIGHTS[state.lineHeightIndex].val;
+      const m = MARGINS[state.marginIndex].px;
+      const pxSize = Math.round(state.fontSize * 1.05);
+      const contrastCls = state.theme === 'high' ? 'contrast-high' : state.theme === 'low' ? 'contrast-low' : '';
+      const textWeightCls = `real-weight-${state.weight}`;
+      const alignStyle = state.align === 'justify' ? 'text-align: justify;' : 'text-align: left;';
+      const ch = currentChapterObj();
+
+      return `
+        <div class="w-full h-full ${contrastCls}" style="padding: ${Math.max(14, m - 4)}px ${m}px; ${alignStyle}">
+          <div class="${font.cls} ${textWeightCls}" style="font-size: ${Math.round(pxSize * 1.25)}px; line-height: 1.25; margin-bottom: 10px; font-weight: 700;">
+            ${ch.title}
+          </div>
+          <p class="${font.cls} ${textWeightCls}" style="font-size: ${pxSize}px; line-height: ${lh}; margin-bottom: 10px; text-indent: 1.2em;">
+            Trên một màn hình mực điện tử, mỗi chi tiết thừa đều là tiếng ồn thị giác. Thay vì mở một trang HTML chậm chạp rồi đè lên toàn bộ lịch sử đọc, ngăn Contents native bật lên tức thì ngay bên trái trang sách.
+          </p>
+          <div class="my-2.5 flex flex-col items-center">
+            <svg viewBox="0 0 280 78" class="w-full max-w-[260px] rounded border border-black/20" style="background: #ebeae3;">
+              <defs>
+                <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#d4d3cc"/>
+                  <stop offset="100%" stop-color="#f2f1ea"/>
+                </linearGradient>
+              </defs>
+              <rect width="280" height="78" fill="url(#sky)"/>
+              <circle cx="225" cy="22" r="11" fill="#ffffff" stroke="#888" stroke-width="1"/>
+              <path d="M0 64 Q60 28 125 54 T280 46 L280 78 L0 78 Z" fill="#9a9a94"/>
+              <path d="M0 72 Q95 44 175 62 T280 58 L280 78 L0 78 Z" fill="#5a5a55"/>
+              <text x="10" y="18" font-size="9" fill="#444" font-family="sans-serif">Hình minh họa (giữ nguyên sáng khi tăng Weight)</text>
+            </svg>
+          </div>
+          <p class="${font.cls} ${textWeightCls}" style="font-size: ${pxSize}px; line-height: ${lh}; margin-bottom: 10px; text-indent: 1.2em;">
+            Tiền bạc không chỉ là chuyện con số mà là chuyện hành vi, và hành vi thì khó dạy ngay cả với những người rất thông minh. Một khoảng nghỉ hợp lý giữa các dòng chữ giúp mắt lướt êm hơn sau nhiều giờ đọc liên tục.
+          </p>
+          <p class="${font.cls} ${textWeightCls}" style="font-size: ${pxSize}px; line-height: ${lh}; text-indent: 1.2em;">
+            Ở các bản EPUB xuất từ Word hay Calibre, CSS của sách thường gắn cứng cỡ chữ tuyệt đối — vì vậy trình đọc cần xử lý tỉ lệ chữ thông minh thay vì chỉ đổi thuộc tính gốc trên thẻ html.
+          </p>
+        </div>
+      `;
+    }
+
+    function renderTop() {
+      const ch = currentChapterObj();
+      const bookmarked = isPageBookmarked();
+      return `
+        <div class="eink-surface border-b eink-border">
+          <div class="flex items-center justify-between px-3.5 h-6 text-[10px] font-medium eink-muted border-b eink-border">
+            <span class="tabular-nums font-semibold">20:07</span>
+            <div class="flex items-center gap-2">
+              ${icons.wifi}
+              <span class="px-1 border border-current rounded-[3px] text-[9px] leading-tight font-bold tabular-nums">84%</span>
+            </div>
+          </div>
+          <div class="flex items-center h-10 px-1.5 gap-1">
+            <button onclick="showToast('Quay về Home')" class="p-2 rounded-lg hover:bg-black/5" title="Back">${icons.back}</button>
+            <div class="flex-1 min-w-0 px-1">
+              <div class="text-xs font-semibold truncate leading-tight">Tâm Lý Học Về Tiền</div>
+              <div class="text-[10px] eink-muted truncate leading-tight">${ch.title}</div>
+            </div>
+            <button onclick="showToast('Mở tìm kiếm trong sách')" class="p-2 rounded-lg hover:bg-black/5" title="Search">${icons.search}</button>
+            <button onclick="toggleBookmarkCurrent()" class="p-2 rounded-lg hover:bg-black/5" title="Bookmark">${icons.bookmark(bookmarked)}</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderDrawer() {
+      if (!state.drawerOpen) return '';
+      const isLand = state.orientation === 'landscape';
+      const drawerW = isLand ? '56%' : '84%';
+      const activeCh = currentChapterObj();
+      const perPage = pageSizeForDrawer();
+      const totalP = totalDrawerPages();
+      const start = state.drawerPage * perPage;
+
+      let listHtml = '';
+      if (state.drawerTab === 'chapters') {
+        const items = CHAPTERS.slice(start, start + perPage);
+        listHtml = items.map(c => {
+          const isCurrent = c.id === activeCh.id;
+          const indent = c.level === 2 ? 'pl-6' : c.level === 1 ? 'pl-3' : 'pl-2';
+          const pct = Math.round(c.page / state.totalPages * 100);
+          return `
+            <button onclick="jumpToPage(${c.page}, '${c.title.replace(/'/g, "\\'")}')" class="w-full py-2 pr-2.5 ${indent} text-left flex items-center justify-between gap-2 transition border-b eink-border last:border-b-0 ${isCurrent ? 'eink-quiet-row rounded-lg font-bold' : 'hover:bg-black/5'}">
+              <div class="flex items-center gap-2 min-w-0">
+                ${isCurrent ? `<span class="w-1 h-4 bg-current rounded-full shrink-0"></span>` : ''}
+                <span class="truncate text-[11px] ${c.isPart ? 'font-bold uppercase tracking-wide text-[10px]' : ''} ${c.level === 2 && !isCurrent ? 'eink-muted' : ''}">${c.title}</span>
+              </div>
+              <span class="text-[10px] tabular-nums shrink-0 ${isCurrent ? 'font-bold' : 'eink-muted'}">${c.page} · ${pct}%</span>
+            </button>
+          `;
+        }).join('');
+      } else if (state.drawerTab === 'bookmarks') {
+        if (state.bookmarks.length === 0) {
+          listHtml = `
+            <div class="h-full flex flex-col items-center justify-center text-center px-4 py-8 eink-muted space-y-1.5">
+              ${icons.bookmark(false)}
+              <div class="text-xs font-semibold">Chưa có bookmark nào</div>
+              <div class="text-[10.5px]">Chạm biểu tượng dấu trang ở góc trên phải để lưu trang đang đọc.</div>
+            </div>
+          `;
+        } else {
+          const items = state.bookmarks.slice(start, start + perPage);
+          listHtml = items.map(b => {
+            const pct = Math.round(b.page / state.totalPages * 100);
+            return `
+              <div onclick="jumpToPage(${b.page}, 'Trang ${b.page}')" class="py-2 px-2 border-b eink-border last:border-b-0 flex items-start justify-between gap-2 cursor-pointer hover:bg-black/5">
+                <div class="min-w-0 space-y-0.5">
+                  <div class="flex items-center gap-2 text-[10px] eink-muted">
+                    <span class="font-bold text-current tabular-nums">p. ${b.page} (${pct}%)</span>
+                    <span>·</span>
+                    <span class="truncate">${b.chapter}</span>
+                  </div>
+                  <div class="text-[11px] leading-snug">${b.excerpt}</div>
+                </div>
+                <button onclick="removeBookmark(${b.page}, event)" title="Xóa bookmark" class="p-1.5 rounded hover:bg-black/10 eink-muted shrink-0">${icons.trash}</button>
+              </div>
+            `;
+          }).join('');
+        }
+      } else {
+        if (state.notes.length === 0) {
+          listHtml = `
+            <div class="h-full flex flex-col items-center justify-center text-center px-4 py-8 eink-muted space-y-1.5">
+              <div class="text-xs font-semibold">Chưa có highlight hay ghi chú</div>
+              <div class="text-[10.5px]">Nhấn giữ một từ trên trang sách và kéo để bôi đen đoạn muốn lưu.</div>
+            </div>
+          `;
+        } else {
+          const items = state.notes.slice(start, start + perPage);
+          listHtml = items.map(h => `
+            <div onclick="jumpToPage(${h.page}, 'Note trang ${h.page}')" class="py-2 px-2 border-b eink-border last:border-b-0 flex items-start justify-between gap-2 cursor-pointer hover:bg-black/5">
+              <div class="min-w-0 pl-2 border-l-2 border-current space-y-0.5">
+                <div class="text-[11px] font-serif leading-snug">“${h.quote}”</div>
+                ${h.note ? `<div class="text-[10px] italic eink-muted truncate">Ghi chú: ${h.note}</div>` : ''}
+                <div class="text-[9.5px] eink-muted tabular-nums">p. ${h.page} · ${h.chapter}</div>
+              </div>
+              <button onclick="removeNote(${h.id}, event)" title="Xóa note" class="p-1.5 rounded hover:bg-black/10 eink-muted shrink-0">${icons.trash}</button>
+            </div>
+          `).join('');
+        }
+      }
+
+      const tabs = [
+        { id: 'chapters', label: 'Chapters' },
+        { id: 'bookmarks', label: `Bookmarks (${state.bookmarks.length})` },
+        { id: 'notes', label: `Notes (${state.notes.length})` },
+      ];
+
+      return `
+        <div class="pointer-events-auto absolute inset-0 flex">
+          <div class="h-full eink-surface border-r-[1.5px] eink-drawer-shadow flex flex-col justify-between" style="width: ${drawerW};">
+            <div class="px-3.5 pt-3 pb-2 flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-xs font-bold truncate">Tâm Lý Học Về Tiền</div>
+                <div class="text-[10px] eink-muted truncate">Morgan Housel · ${state.totalPages} trang</div>
+              </div>
+              <button onclick="state.drawerOpen=false; render()" class="p-1 rounded hover:bg-black/5 shrink-0" title="Đóng">${icons.close}</button>
+            </div>
+
+            <div class="px-3.5 flex items-center gap-4 border-b eink-border">
+              ${tabs.map(t => `
+                <button onclick="setDrawerTab('${t.id}')" class="pb-2 text-[11px] relative transition ${state.drawerTab === t.id ? 'font-bold' : 'eink-muted font-medium hover:opacity-85'}">
+                  ${t.label}
+                  ${state.drawerTab === t.id ? `<span class="absolute left-0 right-0 bottom-0 h-[2px] bg-current rounded-full"></span>` : ''}
+                </button>
+              `).join('')}
+            </div>
+
+            <div class="flex-1 px-2.5 py-1.5 overflow-hidden flex flex-col justify-start">
+              ${listHtml}
+            </div>
+
+            <div class="px-3.5 py-2 border-t eink-border flex items-center justify-between text-[10.5px]">
+              <button onclick="turnDrawerPage(-1)" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg eink-quiet-row ${state.drawerPage === 0 ? 'opacity-35' : ''}">
+                ${icons.chevLeft} <span>Prev</span>
+              </button>
+              <span class="tabular-nums eink-muted font-medium">Page ${state.drawerPage + 1} of ${totalP}</span>
+              <button onclick="turnDrawerPage(1)" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg eink-quiet-row ${state.drawerPage >= totalP - 1 ? 'opacity-35' : ''}">
+                <span>Next</span> ${icons.chevRight}
+              </button>
+            </div>
+          </div>
+
+          <div onclick="state.drawerOpen=false; render()" class="flex-1 h-full eink-scrim cursor-pointer"></div>
+        </div>
+      `;
+    }
+
+    function renderNewSheet() {
+      if (!state.sheet) return '';
+      const isLand = state.orientation === 'landscape';
+
+      if (state.sheet === 'light') {
+        const bPct = Math.round(state.brightness / 24 * 100);
+        return `
+          <div class="mx-3 mb-2 eink-surface border-[1.5px] rounded-2xl eink-shadow p-3.5 space-y-3">
+            <div class="flex items-center justify-between pb-2 border-b eink-border">
+              <div class="flex items-center gap-2 text-xs font-bold">
+                ${icons.sun}
+                <span>Frontlight</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button onclick="state.autoLight=!state.autoLight; render()" class="px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${state.autoLight ? 'eink-pill-active' : 'eink-quiet-row'}">
+                  Auto ${state.autoLight ? 'ON' : 'OFF'}
+                </button>
+                <button onclick="state.sheet=null; render()" class="p-1 rounded hover:bg-black/5">${icons.close}</button>
+              </div>
+            </div>
+            <div class="${isLand ? 'grid grid-cols-2 gap-4' : 'space-y-3'}">
+              <div class="space-y-1.5">
+                <div class="flex justify-between text-[11px]">
+                  <span class="font-medium">Brightness</span>
+                  <span class="tabular-nums eink-muted">${bPct}%</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button onclick="state.brightness=Math.max(0,state.brightness-1); state.autoLight=false; render()" class="w-7 h-7 rounded-lg eink-quiet-row flex items-center justify-center text-xs font-bold">−</button>
+                  <input type="range" min="0" max="24" value="${state.brightness}" oninput="state.brightness=+this.value; state.autoLight=false; render()" class="eink-range flex-1"/>
+                  <button onclick="state.brightness=Math.min(24,state.brightness+1); state.autoLight=false; render()" class="w-7 h-7 rounded-lg eink-quiet-row flex items-center justify-center text-xs font-bold">+</button>
+                </div>
+              </div>
+              <div class="space-y-1.5">
+                <div class="flex justify-between text-[11px]">
+                  <span class="font-medium">Warmth</span>
+                  <span class="tabular-nums eink-muted">${state.warmth} / 24</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button onclick="state.warmth=Math.max(0,state.warmth-1); render()" class="w-7 h-7 rounded-lg eink-quiet-row flex items-center justify-center text-xs font-bold">−</button>
+                  <input type="range" min="0" max="24" value="${state.warmth}" oninput="state.warmth=+this.value; render()" class="eink-range flex-1"/>
+                  <button onclick="state.warmth=Math.min(24,state.warmth+1); render()" class="w-7 h-7 rounded-lg eink-quiet-row flex items-center justify-center text-xs font-bold">+</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (state.pickingFont) {
+        return `
+          <div class="mx-3 mb-2 eink-surface border-[1.5px] rounded-2xl eink-shadow p-3.5 flex flex-col justify-between" style="height: ${isLand ? '156px' : '196px'};">
+            <div class="flex items-center justify-between pb-2 border-b eink-border">
+              <button onclick="state.pickingFont=false; render()" class="inline-flex items-center gap-1 text-xs font-bold">
+                ${icons.chevLeft} <span>Typeface</span>
+              </button>
+              <button onclick="state.sheet=null; state.pickingFont=false; render()" class="p-1 rounded hover:bg-black/5">${icons.close}</button>
+            </div>
+            <div class="grid ${isLand ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 my-2 flex-1 eink-segment-track p-1.5 rounded-xl">
+              ${FONTS.map((f, i) => `
+                <button onclick="state.fontIndex=${i}; render()" class="px-2.5 py-1 rounded-lg text-left flex items-center justify-between ${i === state.fontIndex ? 'eink-segment-active' : 'eink-segment-idle'}">
+                  <div class="min-w-0">
+                    <div class="text-[11px] font-semibold truncate ${f.cls}">${f.name}</div>
+                    <div class="text-[9px] opacity-70 truncate">${f.kind}</div>
+                  </div>
+                  ${i === state.fontIndex ? icons.check : ''}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      const tabs = [
+        { id: 'font', label: 'Font' },
+        { id: 'layout', label: 'Layout' },
+        { id: 'theme', label: 'Theme' },
+      ];
+      let body = '';
+
+      if (state.aaTab === 'font') {
+        const font = FONTS[state.fontIndex];
+        body = `
+          <div class="space-y-3">
+            <button onclick="state.pickingFont=true; render()" class="w-full h-10 px-3 rounded-xl eink-quiet-row flex items-center justify-between">
+              <span class="text-[11px] eink-muted">Typeface</span>
+              <span class="inline-flex items-center gap-1.5 text-xs font-semibold ${font.cls}">
+                ${font.name}
+                <span class="eink-muted font-sans font-normal text-[10px]">(${font.kind})</span>
+                ${icons.chevRight}
+              </span>
+            </button>
+
+            <div class="grid grid-cols-2 gap-3">
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between text-[11px]">
+                  <span class="font-medium">Size</span>
+                  <span class="font-semibold tabular-nums">${state.fontSize.toFixed(0)} pt</span>
+                </div>
+                <div class="h-9 p-1 rounded-xl eink-segment-track grid grid-cols-2 gap-1">
+                  <button onclick="changeSize(-1)" class="rounded-lg flex items-center justify-center font-serif font-bold text-xs eink-segment-active ${state.fontSize <= 7 ? 'opacity-35' : ''}">A−</button>
+                  <button onclick="changeSize(1)" class="rounded-lg flex items-center justify-center font-serif font-bold text-sm eink-segment-active ${state.fontSize >= 26 ? 'opacity-35' : ''}">A+</button>
+                </div>
+              </div>
+
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between text-[11px]">
+                  <span class="font-medium">Weight</span>
+                  <span class="eink-muted text-[10px]">${WEIGHTS[state.weight]}</span>
+                </div>
+                <div class="h-9 p-1 rounded-xl eink-segment-track grid grid-cols-5 gap-0.5">
+                  ${WEIGHTS.map((w, i) => `
+                    <button onclick="state.weight=${i}; render()" title="${w}" class="rounded-lg flex items-center justify-center ${state.weight === i ? 'eink-segment-active' : 'eink-segment-idle'}">
+                      <span class="rounded-full bg-current" style="width: ${4 + i * 1.8}px; height: ${4 + i * 1.8}px;"></span>
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      } else if (state.aaTab === 'layout') {
+        const lh = LINE_HEIGHTS[state.lineHeightIndex];
+        const mg = MARGINS[state.marginIndex];
+        body = `
+          <div class="grid grid-cols-2 gap-x-3.5 gap-y-2.5">
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="font-medium">Spacing</span>
+                <span class="text-[10px] eink-muted">${lh.label} · ${lh.val}×</span>
+              </div>
+              <div class="h-9 p-1 rounded-xl eink-segment-track grid grid-cols-4 gap-0.5">
+                ${LINE_HEIGHTS.map((l, i) => `
+                  <button onclick="state.lineHeightIndex=${i}; render()" title="${l.label}" class="rounded-lg flex items-center justify-center ${state.lineHeightIndex === i ? 'eink-segment-active' : 'eink-segment-idle'}">
+                    ${icons.spacingIcon(l.gap)}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="font-medium">Margins</span>
+                <span class="text-[10px] eink-muted">${mg.mm}</span>
+              </div>
+              <div class="h-9 p-1 rounded-xl eink-segment-track grid grid-cols-4 gap-0.5">
+                ${MARGINS.map((m, i) => `
+                  <button onclick="state.marginIndex=${i}; render()" title="${m.label}" class="rounded-lg flex items-center justify-center ${state.marginIndex === i ? 'eink-segment-active' : 'eink-segment-idle'}">
+                    ${icons.marginIcon(m.inset)}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="space-y-1">
+              <div class="text-[11px] font-medium">Alignment</div>
+              <div class="h-8 p-1 rounded-xl eink-segment-track grid grid-cols-2 gap-1">
+                <button onclick="state.align='left'; render()" class="rounded-lg text-[10px] font-medium inline-flex items-center justify-center gap-1 ${state.align === 'left' ? 'eink-segment-active' : 'eink-segment-idle'}">${icons.alignLeft} Left</button>
+                <button onclick="state.align='justify'; render()" class="rounded-lg text-[10px] font-medium inline-flex items-center justify-center gap-1 ${state.align === 'justify' ? 'eink-segment-active' : 'eink-segment-idle'}">${icons.alignJustify} Justify</button>
+              </div>
+            </div>
+
+            <div class="space-y-1">
+              <div class="text-[11px] font-medium">Book CSS</div>
+              <div class="h-8 p-1 rounded-xl eink-segment-track grid grid-cols-2 gap-1">
+                <button onclick="state.publisherStyles=true; render()" class="rounded-lg text-[10px] font-medium ${state.publisherStyles ? 'eink-segment-active' : 'eink-segment-idle'}">Publisher</button>
+                <button onclick="state.publisherStyles=false; render()" class="rounded-lg text-[10px] font-medium ${!state.publisherStyles ? 'eink-segment-active' : 'eink-segment-idle'}">Reader</button>
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        body = `
+          <div class="${isLand ? 'grid grid-cols-2 gap-4 items-center' : 'space-y-2.5'}">
+            <div class="grid grid-cols-2 gap-2.5">
+              <button onclick="state.darkMode=false; render()" class="h-11 px-3 rounded-xl flex items-center justify-between transition" style="background:#f6f5f0; color:#111111; border: ${!state.darkMode ? '2px solid #111111' : '1.5px solid #c6c4bc'};">
+                <span class="inline-flex items-center gap-2">
+                  <span class="font-serif font-bold text-sm">Aa</span>
+                  <span class="text-[11px] font-semibold">Light</span>
+                </span>
+                ${!state.darkMode ? icons.check : ''}
+              </button>
+              <button onclick="state.darkMode=true; render()" class="h-11 px-3 rounded-xl flex items-center justify-between transition" style="background:#181818; color:#ededed; border: ${state.darkMode ? '2px solid #ededed' : '1.5px solid #444'};">
+                <span class="inline-flex items-center gap-2">
+                  <span class="font-serif font-bold text-sm">Aa</span>
+                  <span class="text-[11px] font-semibold">Dark</span>
+                </span>
+                ${state.darkMode ? icons.check : ''}
+              </button>
+            </div>
+
+            <div class="space-y-2">
+              <div class="flex items-center gap-2.5">
+                <span class="text-[11px] font-medium w-14 shrink-0">Contrast</span>
+                <div class="flex-1 h-8 p-1 rounded-xl eink-segment-track grid grid-cols-3 gap-0.5">
+                  ${[['low','Soft'],['default','Standard'],['high','High']].map(([id, lbl]) => `
+                    <button onclick="state.theme='${id}'; render()" class="rounded-lg text-[10px] font-medium ${state.theme === id ? 'eink-segment-active' : 'eink-segment-idle'}">${lbl}</button>
+                  `).join('')}
+                </div>
+              </div>
+              <div class="flex items-center justify-between pt-1 border-t eink-border text-[10.5px]">
+                <button onclick="resetBook()" class="eink-muted hover:underline">Reset this book</button>
+                <button onclick="showToast('Đã lưu cấu hình làm mặc định')" class="font-semibold hover:underline">Save as default</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="mx-3 mb-2 eink-surface border-[1.5px] rounded-2xl eink-shadow p-3.5 flex flex-col justify-between" style="height: ${isLand ? '156px' : '196px'};">
+          <div class="flex items-center justify-between border-b eink-border mb-2.5">
+            <div class="flex items-center gap-4">
+              ${tabs.map(t => `
+                <button onclick="state.aaTab='${t.id}'; render()" class="pb-2 text-xs transition relative ${state.aaTab === t.id ? 'font-bold' : 'eink-muted font-medium hover:opacity-80'}">
+                  ${t.label}
+                  ${state.aaTab === t.id ? `<span class="absolute left-0 right-0 bottom-0 h-[2px] bg-current rounded-full"></span>` : ''}
+                </button>
+              `).join('')}
+            </div>
+            <button onclick="state.sheet=null; render()" class="p-1 mb-1 rounded hover:bg-black/5" title="Đóng">${icons.close}</button>
+          </div>
+          <div class="flex-1 flex flex-col justify-center">${body}</div>
+        </div>
+      `;
+    }
+
+    function renderBottom() {
+      const pct = Math.round(state.page / state.totalPages * 100);
+      const showScrubber = !state.sheet && !state.drawerOpen;
+      const navItems = [
+        { id: 'contents', label: 'Contents', icon: icons.list, active: state.drawerOpen, action: `openDrawer()` },
+        { id: 'aa', label: 'Aa', icon: `<span class="font-serif font-bold text-sm leading-none">Aa</span>`, active: state.sheet === 'aa', action: `setSheet('aa')` },
+        { id: 'light', label: 'Light', icon: icons.sun, active: state.sheet === 'light', action: `setSheet('light')` },
+        { id: 'more', label: 'More', icon: icons.more, active: state.moreOpen, action: `state.moreOpen=!state.moreOpen; state.drawerOpen=false; render()` },
+      ];
+
+      return `
+        <div class="eink-surface border-t eink-border">
+          ${state.sheet ? `<div class="pt-2.5 bg-transparent">${renderNewSheet()}</div>` : ''}
+          ${showScrubber ? `
+            <div class="px-3.5 py-2 border-b eink-border flex items-center gap-2 text-[10px]">
+              <button onclick="turnPage(-15)" class="p-0.5 eink-muted hover:opacity-100" title="Chương trước">${icons.chevLeft}</button>
+              <button onclick="showToast('Mở Go to page')" class="tabular-nums font-semibold whitespace-nowrap">p. ${state.page}/${state.totalPages}</button>
+              <input type="range" min="1" max="${state.totalPages}" value="${state.page}" oninput="state.page=+this.value; render()" class="eink-range flex-1"/>
+              <span class="tabular-nums eink-muted w-7 text-right">${pct}%</span>
+              <button onclick="turnPage(15)" class="p-0.5 eink-muted hover:opacity-100" title="Chương sau">${icons.chevRight}</button>
+            </div>
+          ` : ''}
+          <div class="grid grid-cols-4 px-2 pb-1.5 pt-0.5">
+            ${navItems.map(n => `
+              <button onclick="${n.action}" class="relative py-1.5 flex flex-col items-center justify-center gap-0.5 transition ${n.active ? 'font-bold' : 'eink-muted hover:opacity-90'}">
+                ${n.active ? `<span class="w-7 h-[2px] bg-current rounded-full mb-0.5"></span>` : `<span class="h-[2px] mb-0.5"></span>`}
+                <div class="h-4 flex items-center justify-center">${n.icon}</div>
+                <span class="text-[10.5px] leading-none">${n.label}</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderOverlay() {
+      let html = '';
+      if (state.moreOpen) {
+        html += `
+          <div class="pointer-events-auto absolute right-3 bottom-14 w-48 eink-surface border-[1.5px] rounded-2xl eink-shadow py-1.5 text-xs">
+            <button onclick="setOrientation(state.orientation==='portrait'?'landscape':'portrait'); state.moreOpen=false;" class="w-full px-3.5 py-2 flex items-center justify-between hover:bg-black/5">
+              <span class="inline-flex items-center gap-2.5">${icons.rotate} Rotate screen</span>
+            </button>
+            <button onclick="state.moreOpen=false; showToast('Full GC16 refresh!')" class="w-full px-3.5 py-2 flex items-center justify-between hover:bg-black/5">
+              <span class="inline-flex items-center gap-2.5">${icons.refresh} Full refresh</span>
+            </button>
+            <button onclick="state.moreOpen=false; showToast('Mở Go to page')" class="w-full px-3.5 py-2 flex items-center justify-between hover:bg-black/5">
+              <span class="inline-flex items-center gap-2.5">${icons.goto} Go to page…</span>
+            </button>
+            <div class="my-1 border-t eink-border"></div>
+            <button onclick="state.dither=!state.dither; state.moreOpen=false; render()" class="w-full px-3.5 py-2 flex items-center justify-between hover:bg-black/5">
+              <span class="inline-flex items-center gap-2.5">${icons.contrast} Image dithering</span>
+              ${state.dither ? icons.check : ''}
+            </button>
+          </div>
+        `;
+      }
+      if (state.toast) {
+        html += `
+          <div class="absolute top-16 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-xl bg-black text-white text-[11px] shadow-md whitespace-nowrap">
+            ${state.toast}
+          </div>
+        `;
+      }
+      return html;
+    }
+
+    function resetBook() {
+      state.fontIndex = 0;
+      state.fontSize = 13.0;
+      state.weight = 1;
+      state.lineHeightIndex = 1;
+      state.marginIndex = 2;
+      state.align = 'justify';
+      state.theme = 'default';
+      state.publisherStyles = true;
+      showToast('Đã đặt lại cài đặt cho sách này');
+    }
+
+    function render() {
+      const activeCls = 'bg-[var(--primary)] text-[var(--primary-foreground)]';
+      const idleCls = 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]';
+      document.getElementById('btn-orient-portrait').className = `px-3 py-1.5 rounded-md font-medium transition ${state.orientation === 'portrait' ? activeCls : idleCls}`;
+      document.getElementById('btn-orient-landscape').className = `px-3 py-1.5 rounded-md font-medium transition ${state.orientation === 'landscape' ? activeCls : idleCls}`;
+
+      const qjMap = {
+        contents: state.chromeVisible && state.drawerOpen,
+        layout: state.chromeVisible && state.sheet === 'aa' && state.aaTab === 'layout',
+        font: state.chromeVisible && state.sheet === 'aa' && state.aaTab === 'font',
+        theme: state.chromeVisible && state.sheet === 'aa' && state.aaTab === 'theme',
+        read: !state.chromeVisible || (!state.drawerOpen && !state.sheet && !state.moreOpen),
+      };
+      for (const [k, on] of Object.entries(qjMap)) {
+        document.getElementById(`qj-${k}`).className = `px-2.5 py-1.5 rounded-lg border border-[var(--border)] transition font-medium ${on ? activeCls : 'bg-[var(--card)] hover:bg-[var(--secondary)]'}`;
+      }
+
+      const screen = document.getElementById('screen');
+      const bezel = document.getElementById('bezel');
+      const grip = document.getElementById('oasis-grip');
+      if (state.orientation === 'portrait') {
+        screen.style.width = '442px';
+        screen.style.height = '588px';
+        bezel.classList.remove('flex-col');
+        grip.classList.remove('flex-row', 'w-auto', 'h-8', 'py-0');
+        grip.classList.add('flex-col', 'w-8', 'py-6');
+      } else {
+        screen.style.width = '588px';
+        screen.style.height = '442px';
+        bezel.classList.add('flex-col');
+        grip.classList.remove('flex-col', 'w-8', 'py-6');
+        grip.classList.add('flex-row', 'w-auto', 'h-8', 'py-0');
+      }
+
+      screen.classList.toggle('dark-mode', state.darkMode);
+
+      const readout = document.getElementById('status-readout');
+      if (!state.chromeVisible) {
+        readout.textContent = `Đang đọc toàn màn hình · Tr. ${state.page}/${state.totalPages}`;
+      } else if (state.drawerOpen) {
+        readout.textContent = `Contents Drawer (${state.drawerTab} · Trang ${state.drawerPage + 1}/${totalDrawerPages()})`;
+      } else if (state.sheet === 'aa') {
+        readout.textContent = `Sheet Aa · ${state.aaTab}`;
+      } else if (state.sheet === 'light') {
+        readout.textContent = `Sheet Light (${Math.round(state.brightness / 24 * 100)}%)`;
+      } else {
+        readout.textContent = `Chrome + Scrubber · Thanh đáy 4 nút`;
+      }
+
+      document.getElementById('book-content').innerHTML = renderBook();
+      document.getElementById('top-chrome').innerHTML = state.chromeVisible ? renderTop() : '';
+      document.getElementById('drawer-layer').innerHTML = state.chromeVisible ? renderDrawer() : '';
+      document.getElementById('bottom-chrome').innerHTML = state.chromeVisible ? renderBottom() : '';
+      document.getElementById('overlay-layer').innerHTML = renderOverlay();
+    }
+
+    render();
+  </script>
+</body>
+</html>

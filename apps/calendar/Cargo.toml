@@ -1,0 +1,27 @@
+[package]
+name = "calendar"
+version = "0.1.0"
+edition = "2021"
+# Links the ui crate (AGPL-3.0, from Plato).
+license = "AGPL-3.0-or-later"
+description = "Calendar for the Kindle Oasis 3: the lunar calendar, a quote a day, events and reminders"
+
+[lib]
+name = "calendar_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "calendar"
+path = "src/bin/calendar.rs"
+
+[[bin]]
+name = "calendar-emulator"
+path = "src/bin/calendar-emulator.rs"
+required-features = ["emulator"]
+
+[features]
+emulator = ["ui/emulator"]
+
+[dependencies]
+ui = { path = "../../crates/ui" }
+calendar = { package = "titos-calendar", path = "../../crates/calendar" }

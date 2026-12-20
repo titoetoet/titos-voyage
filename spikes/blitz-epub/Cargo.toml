@@ -1,0 +1,23 @@
+[package]
+name = "blitz-epub-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Spike: an EPUB chapter laid out in pages by rbook + Blitz."
+
+# Not a member of the Titos workspace: its own lock file, its own target.
+[workspace]
+
+[dependencies]
+rbook = { version = "0.7.13", default-features = false, features = ["threadsafe"] }
+blitz-html = "=0.3.0-beta.4"
+blitz-dom = { version = "=0.3.0-beta.4", default-features = false, features = ["svg"] }
+blitz-paint = "=0.3.0-beta.4"
+blitz-traits = "=0.3.0-beta.4"
+anyrender_vello_cpu = "0.18"
+parley = { version = "=0.12.0", default-features = false, features = ["std"] }
+png = "0.17"
+
+[profile.release]
+opt-level = 3

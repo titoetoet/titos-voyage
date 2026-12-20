@@ -1,0 +1,24 @@
+# Only the sketch of the classic layout in Settings: Titos draws it from its code.
+name = "Classic"
+description = "The side navigation, your books and what you're reading"
+margin = 0
+gap = 0
+top = 0
+bottom = 0
+
+[[row]]
+blocks = [
+  { kind = "rail", width = 14 },
+  { kind = "space", width = 3 },
+  { kind = "column", width = 80, blocks = [
+    { kind = "space", height = 24 },
+    { kind = "greeting", height = 150 },
+    { kind = "reading", height = 340 },
+    { kind = "space", height = 20 },
+    { kind = "shelves" },
+    { kind = "space", height = 16 },
+    { kind = "strip", height = 120 },
+    { kind = "space", height = 20 },
+  ] },
+  { kind = "space" },
+]

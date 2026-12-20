@@ -1,0 +1,25 @@
+[package]
+name = "rescue"
+version = "0.1.0"
+edition = "2021"
+# Links the ui crate (AGPL-3.0, from Plato).
+license = "AGPL-3.0-or-later"
+description = "Titos' rescue screen: shown by titos.sh when Titos keeps crashing"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "titos-rescue"
+path = "src/bin/titos-rescue.rs"
+
+[[bin]]
+name = "titos-rescue-emulator"
+path = "src/bin/titos-rescue-emulator.rs"
+required-features = ["emulator"]
+
+[features]
+emulator = ["ui/emulator"]
+
+[dependencies]
+ui = { path = "../../crates/ui" }

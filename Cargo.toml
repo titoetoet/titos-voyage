@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+# Everything that builds: the shared crates, Titos (apps/home), the apps on the ui crate, tools.
+members = [
+  "crates/graphics",
+  "crates/document",
+  "crates/platform",
+  "crates/ui",
+  "crates/calendar",
+  "apps/home",
+  "apps/notes",
+  "apps/settings",
+  "apps/calculator",
+  "apps/calendar",
+  "apps/sudoku",
+  "apps/flashcards",
+  "apps/audiobooks",
+  "apps/file-manager",
+  "apps/wifi-transfer",
+  "apps/rescue",
+  "apps/multicall",
+  "tools/tap",
+]
+# vendor/fsrs is a path dependency of Flashcards, not a member.
+exclude = ["vendor"]
+
+# The Kindle's /var/local is only 232 MB: a smaller binary at full speed (opt-level stays 3:
+# page layout must not get slower). Panics still unwind, unlike the other apps: a panic in one
+# of Titos' background threads (covers, feeds, Explain) must not take the whole app down.
+[profile.release]
+lto = true
+codegen-units = 1
+
+# The apps on the ui crate (deploy/app-dist.sh builds them with `--profile app`, into
+# target/<triple>/app/): a panic aborts, ~10% smaller binary (/var/local is 232 MB).
+[profile.app]
+inherits = "release"
+panic = "abort"
+
+[profile.release-minsized]
+inherits = "release"
+panic = "abort"
+codegen-units = 1
+opt-level = "z"
+lto = true
+strip = true

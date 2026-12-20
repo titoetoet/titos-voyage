@@ -1,0 +1,5 @@
+# Launcher entry (PLAN.md, step 3, not built yet): /var/local/wifi-transfer/app.toml
+name = "Wi-Fi Transfer"
+description = "Nhận file từ trình duyệt trên máy tính cùng mạng Wi-Fi"
+exec = "wifi-transfer.sh"
+fullscreen = true

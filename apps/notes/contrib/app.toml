@@ -1,0 +1,5 @@
+# Launcher entry (PLAN.md, step 3, not built yet): /var/local/notes/app.toml
+name = "Ghi chú"
+description = "Ghi chú Markdown, gõ Telex"
+exec = "notes.sh"
+fullscreen = true

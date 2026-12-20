@@ -1,0 +1,27 @@
+# Titos' dashboard: the greeting and the "continue reading" card side by side, the
+# shortcuts, the library card, then the reading activity and the books added lately when
+# there's room. docs/titos/LAYOUTS.md says what each line means.
+name = "Dashboard"
+description = "Cards: greeting, current book, shortcuts, library, activity"
+style = "plain"
+margin = 40
+gap = 24
+top = 24
+bottom = 24
+
+[[row]]
+height = 380
+blocks = [{ kind = "greeting", width = 40 }, { kind = "reading" }]
+
+[[row]]
+height = 130
+blocks = [{ kind = "shortcuts" }]
+
+[[row]]
+height = 450
+blocks = [{ kind = "library" }]
+
+[[row]]
+height = "rest"
+min-height = 250
+blocks = [{ kind = "activity", width = 54 }, { kind = "recent" }]

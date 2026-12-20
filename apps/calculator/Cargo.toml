@@ -1,0 +1,26 @@
+[package]
+name = "calculator"
+version = "0.1.0"
+edition = "2021"
+# Links the ui crate (AGPL-3.0, from Plato).
+license = "AGPL-3.0-or-later"
+description = "Scientific calculator for the Kindle Oasis 3, on meval"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "calculator"
+path = "src/bin/calculator.rs"
+
+[[bin]]
+name = "calculator-emulator"
+path = "src/bin/calculator-emulator.rs"
+required-features = ["emulator"]
+
+[features]
+emulator = ["ui/emulator"]
+
+[dependencies]
+ui = { path = "../../crates/ui" }
+meval = "0.2.0"

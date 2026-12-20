@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TITOS / Drop</title>
+<style>
+  :root {
+    --bg: #2f2f2f; --panel: #383838; --line: #4a4a4a; --text: #f2f2f2;
+    --muted: #b4b4b4; --faint: #8a8a8a; --ok: #3ccf6a; --bad: #ff6b6b; --button: #1f1f1f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 "Segoe UI", system-ui, -apple-system, "Noto Sans", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 36px 24px 48px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; }
+  h1 { font-size: 34px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  h2 { font-size: 26px; margin: 18px 0 22px; font-weight: 600; }
+  .status { color: var(--muted); font-size: 14px; white-space: nowrap; }
+  .status::before { content: "●"; margin-right: 6px; font-size: 11px; color: var(--faint); }
+  .status.on::before { color: var(--muted); }
+  .status.off { color: var(--bad); }
+  .status.off::before { color: var(--bad); }
+  svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8;
+        stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .drop {
+    border: 1.5px dashed #7a7a7a; border-radius: 12px; padding: 30px 20px 26px;
+    text-align: center; transition: background .15s, border-color .15s;
+  }
+  .drop.over { background: #3d3d3d; border-color: var(--text); }
+  .drop svg { width: 38px; height: 38px; }
+  .drop .big { font-weight: 600; font-size: 16px; margin: 10px 0 4px; }
+  .drop .small { color: var(--muted); font-size: 14px; margin-bottom: 14px; }
+  button {
+    font: inherit; color: var(--text); background: var(--button); border: 0;
+    border-radius: 8px; padding: 9px 16px; cursor: pointer;
+  }
+  button:hover { background: #141414; }
+  button.link { background: none; padding: 6px 8px; color: var(--muted); }
+  button.link:hover { color: var(--text); background: none; }
+  .dest {
+    display: flex; align-items: center; gap: 10px; padding: 18px 0 16px;
+    border-bottom: 1px solid var(--line); color: var(--muted);
+  }
+  .dest .label { flex: 1; }
+  .dest button { display: flex; align-items: center; gap: 6px; background: none;
+                 color: var(--text); padding: 4px 2px; }
+  .dest button svg { width: 18px; height: 18px; }
+  .picker {
+    background: var(--panel); border-radius: 10px; margin: 12px 0 4px; padding: 10px 12px 12px;
+  }
+  .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 2px 8px;
+            border-bottom: 1px solid var(--line); }
+  .crumbs button { background: none; padding: 3px 6px; color: var(--muted); }
+  .crumbs button:last-child { color: var(--text); font-weight: 600; }
+  .crumbs span { color: var(--faint); }
+  .dirs { max-height: 260px; overflow-y: auto; padding: 6px 0; }
+  .dirs button {
+    display: flex; align-items: center; gap: 10px; width: 100%; background: none;
+    text-align: left; padding: 8px 6px; border-radius: 6px;
+  }
+  .dirs button:hover { background: #444; }
+  .dirs .empty { color: var(--faint); padding: 8px 6px; }
+  .picker .actions { display: flex; gap: 8px; justify-content: flex-end; padding-top: 8px;
+                     border-top: 1px solid var(--line); }
+  .picker .actions .grow { flex: 1; }
+  .files { list-style: none; margin: 0; padding: 0; }
+  .files li { display: flex; align-items: center; gap: 14px; padding: 16px 0;
+              border-bottom: 1px solid var(--line); }
+  .files li:last-child { border-bottom: 0; }
+  .files .body { flex: 1; min-width: 0; }
+  .files .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .files .meta { color: var(--muted); font-size: 14px; }
+  .files .meta.bad { color: var(--bad); }
+  .bar { height: 3px; background: #555; border-radius: 2px; margin-top: 6px; overflow: hidden; }
+  .bar div { height: 100%; background: var(--text); width: 0; transition: width .2s; }
+  .files .end { min-width: 42px; text-align: right; color: var(--text); }
+  .files .end.ok { color: var(--ok); }
+  .files .end.bad { color: var(--bad); }
+  .pin { border: 1.5px solid var(--line); border-radius: 12px; padding: 30px 20px 26px; text-align: center; }
+  .pin svg { width: 38px; height: 38px; }
+  .pin .big { font-weight: 600; font-size: 16px; margin: 10px 0 4px; }
+  .pin .small { color: var(--muted); font-size: 14px; margin-bottom: 16px; }
+  .pin form { display: flex; gap: 8px; justify-content: center; }
+  .pin input {
+    font: 600 22px/1 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 4px; text-align: center;
+    width: 9ch; padding: 8px 6px; color: var(--text); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 8px;
+  }
+  .pin input:focus { outline: none; border-color: var(--text); }
+  .pin .bad { color: var(--bad); font-size: 14px; min-height: 20px; margin-top: 10px; }
+  .backups { margin-top: 28px; }
+  .backups h3 { font-size: 17px; font-weight: 600; margin: 0; padding-bottom: 6px;
+                border-bottom: 1px solid var(--line); color: var(--muted); }
+  .backups a { color: var(--text); text-decoration: none; display: flex; align-items: center; gap: 6px; }
+  .backups a:hover { text-decoration: underline; }
+  .ai { margin-top: 28px; }
+  .ai h3 { font-size: 17px; font-weight: 600; margin: 0; padding-bottom: 6px;
+           border-bottom: 1px solid var(--line); color: var(--muted); }
+  .ai p { color: var(--muted); font-size: 14px; margin: 10px 0; }
+  .ai form { display: flex; gap: 8px; flex-wrap: wrap; }
+  .ai select, .ai input {
+    font: inherit; padding: 8px 10px; color: var(--text); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 8px;
+  }
+  .ai input { flex: 1; min-width: 14ch; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  .ai input:focus, .ai select:focus { outline: none; border-color: var(--text); }
+  .ai .msg { font-size: 14px; min-height: 20px; margin-top: 8px; color: var(--muted); }
+  .ai .msg.ok { color: var(--ok); }
+  .ai .msg.bad { color: var(--bad); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>TITOS / Drop</h1>
+    <span id="status" class="status">Connecting…</span>
+  </header>
+  <h2>Send something worth reading.</h2>
+
+  <section id="pin" class="pin" hidden>
+    <svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+    <div class="big">Type the PIN shown on the Kindle</div>
+    <div class="small">So that only you can send files to it.</div>
+    <form id="pin-form">
+      <input id="pin-input" inputmode="numeric" autocomplete="one-time-code" maxlength="7"
+             aria-label="PIN" placeholder="000 000">
+      <button type="submit">Unlock</button>
+    </form>
+    <div id="pin-error" class="bad"></div>
+  </section>
+
+  <section id="drop" class="drop">
+    <svg viewBox="0 0 24 24"><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/><path d="M12 12v9"/><path d="m16 16-4-4-4 4"/></svg>
+    <div class="big">Drag &amp; drop your files here</div>
+    <div class="small">or browse files from your device</div>
+    <button id="browse" type="button">Browse files</button>
+    <input id="input" type="file" multiple hidden>
+  </section>
+
+  <div id="dest-row" class="dest">
+    <svg viewBox="0 0 24 24"><path d="M21 19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4.5l2 3H19a2 2 0 0 1 2 2z"/></svg>
+    <span class="label">Destination</span>
+    <button id="dest" type="button"><span id="dest-name">…</span>
+      <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+  </div>
+
+  <section id="picker" class="picker" hidden>
+    <div id="crumbs" class="crumbs"></div>
+    <div id="dirs" class="dirs"></div>
+    <div class="actions">
+      <button id="mkdir" class="link" type="button">+ New folder</button>
+      <span class="grow"></span>
+      <button id="cancel" class="link" type="button">Cancel</button>
+      <button id="choose" type="button">Use this folder</button>
+    </div>
+  </section>
+
+  <ul id="files" class="files"></ul>
+
+  <section id="backups" class="backups" hidden>
+    <h3>Backups on the Kindle</h3>
+    <ul id="backup-list" class="files"></ul>
+  </section>
+
+  <section id="ai" class="ai" hidden>
+    <h3>AI API key for Explain</h3>
+    <p id="ai-now">…</p>
+    <form id="ai-form" autocomplete="off">
+      <select id="ai-provider" aria-label="Provider"></select>
+      <input id="ai-key" type="password" placeholder="Paste the API key" aria-label="API key" spellcheck="false">
+      <button type="submit">Save</button>
+    </form>
+    <div id="ai-msg" class="msg"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const ICON_FILE = '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h6"/></svg>';
+const ICON_DONE = '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg>';
+const ICON_CHECK = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>';
+const ICON_DOWNLOAD = '<svg viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>';
+const ICON_FOLDER = '<svg viewBox="0 0 24 24"><path d="M21 19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4.5l2 3H19a2 2 0 0 1 2 2z"/></svg>';
+
+let destination = null;   // relative to /mnt/us, "" for the root
+let browsing = "";        // the folder shown in the picker
+const queue = [];         // {file, dir, el, state}
+let sending = false;
+
+function shown(rel) {
+  return rel === "" ? "/mnt/us" : rel.split("/").join(" / ");
+}
+
+function size(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(0) + " KB";
+  if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
+  return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
+}
+
+// While Wi-Fi Transfer is closed (or the Kindle asleep), the Kindle's firewall drops what
+// is sent to it without an answer: a request would hang for minutes, and the browser's few
+// connections to the Kindle with it. So requests give up after a few seconds.
+const TIMEOUT = 5000;
+
+function api(method, path, params) {
+  const query = new URLSearchParams(params || {}).toString();
+  const signal = AbortSignal.timeout(TIMEOUT);
+  return fetch(path + (query ? "?" + query : ""), { method, cache: "no-store", signal }).then(async (r) => {
+    const body = await r.json().catch(() => ({}));
+    if (body.pin) needPin();
+    if (!r.ok) throw new Error(body.error || r.statusText);
+    return body;
+  }, (e) => {
+    throw new Error(e.name === "TimeoutError" ? "the Kindle doesn't answer" : "the Kindle can't be reached");
+  });
+}
+
+// ---- PIN: the Kindle shows it; once typed, a cookie lets the requests through.
+
+let locked = false;
+
+function needPin() {
+  if (locked) return;
+  locked = true;
+  $("pin").hidden = false;
+  $("drop").hidden = $("dest-row").hidden = $("picker").hidden = $("backups").hidden = $("ai").hidden = true;
+  $("pin-input").focus();
+}
+
+$("pin-form").onsubmit = (e) => {
+  e.preventDefault();
+  $("pin-error").textContent = "";
+  api("POST", "/api/pin", { pin: $("pin-input").value }).then(() => {
+    locked = false;
+    $("pin").hidden = true;
+    $("drop").hidden = $("dest-row").hidden = false;
+    $("pin-input").value = "";
+    poll();
+    loadAi();
+    next();
+  }).catch((err) => {
+    $("pin-error").textContent = err.message;
+    $("pin-input").select();
+  });
+};
+
+// ---- Connection and destination
+
+function setDestination(rel) {
+  destination = rel;
+  $("dest-name").textContent = shown(rel);
+}
+
+function poll() {
+  return api("GET", "/api/state").then((s) => {
+    $("status").textContent = "Connected";
+    $("status").className = "status on";
+    if (destination === null || (s.destination !== destination && $("picker").hidden)) {
+      setDestination(s.destination);
+    }
+    showBackups(s.backups || []);
+  }).catch(() => {
+    if (locked) {
+      $("status").textContent = "PIN needed";
+      $("status").className = "status on";
+      return;
+    }
+    $("status").textContent = "Disconnected";
+    $("status").className = "status off";
+  });
+}
+// One at a time: the next one 3 s after the last one ends.
+function pollLoop() {
+  poll().finally(() => setTimeout(pollLoop, 3000));
+}
+pollLoop();
+
+// ---- The AI's API key (Settings → Reading → Explain on the Kindle): pasted here, not typed there.
+
+function showAi(s) {
+  $("ai").hidden = locked;
+  const select = $("ai-provider");
+  const chosen = select.value || s.provider;
+  select.innerHTML = "";
+  for (const p of s.providers) {
+    const o = document.createElement("option");
+    o.value = p.id;
+    o.textContent = p.name + (p.key ? " (key " + p.key + ")" : "");
+    o.dataset.keysAt = p.keysAt;
+    select.appendChild(o);
+  }
+  select.value = chosen;
+  const now = s.providers.find((p) => p.id === s.provider);
+  $("ai-now").textContent = now && now.key
+    ? "Explain asks " + now.name + " (key " + now.key + "). A new key replaces it."
+    : "No key yet. Get one from your provider, then paste it here.";
+}
+
+function loadAi() {
+  api("GET", "/api/ai").then(showAi).catch(() => {});
+}
+
+$("ai-form").onsubmit = (e) => {
+  e.preventDefault();
+  const msg = $("ai-msg");
+  const key = $("ai-key").value.trim();
+  if (!key) { msg.textContent = "Paste a key first."; msg.className = "msg bad"; return; }
+  msg.textContent = "Saving…"; msg.className = "msg";
+  // In the body: a key in the address would stay in the browser's history.
+  fetch("/api/ai", { method: "POST", cache: "no-store", signal: AbortSignal.timeout(TIMEOUT),
+                     headers: { "Content-Type": "application/json" },
+                     body: JSON.stringify({ provider: $("ai-provider").value, key }) })
+    .then(async (r) => {
+      const body = await r.json().catch(() => ({}));
+      if (body.pin) needPin();
+      if (!r.ok) throw new Error(body.error || r.statusText);
+      $("ai-key").value = "";
+      showAi(body);
+      msg.textContent = "Saved. Test it in Settings → Reading → Explain on the Kindle."; msg.className = "msg ok";
+    })
+    .catch((err) => { msg.textContent = "Not saved: " + err.message; msg.className = "msg bad"; });
+};
+
+loadAi();
+
+// ---- Backups (Settings → System → Back up my data on the Kindle), to download.
+
+let backupsShown = "";
+
+function showBackups(list) {
+  const key = JSON.stringify(list);
+  $("backups").hidden = locked || list.length === 0;
+  if (key === backupsShown) return;
+  backupsShown = key;
+  const ul = $("backup-list");
+  ul.innerHTML = "";
+  for (const b of list) {
+    const li = document.createElement("li");
+    li.innerHTML = ICON_FILE + '<div class="body"><div class="name"></div><div class="meta"></div></div>' +
+      '<a class="end" download>' + ICON_DOWNLOAD + 'Download</a>';
+    li.querySelector(".name").textContent = b.name;
+    li.querySelector(".meta").textContent = size(b.size);
+    const a = li.querySelector("a");
+    a.href = "/api/backup?" + new URLSearchParams({ name: b.name });
+    a.setAttribute("download", b.name);
+    ul.appendChild(li);
+  }
+}
+
+// ---- Folder picker
+
+function openFolder(rel) {
+  api("GET", "/api/dirs", { path: rel }).then((r) => {
+    browsing = r.path;
+    const crumbs = $("crumbs");
+    crumbs.innerHTML = "";
+    const parts = browsing === "" ? [] : browsing.split("/");
+    const add = (label, target) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.onclick = () => openFolder(target);
+      crumbs.appendChild(b);
+    };
+    add("/mnt/us", "");
+    parts.forEach((p, i) => {
+      const sep = document.createElement("span");
+      sep.textContent = "/";
+      crumbs.appendChild(sep);
+      add(p, parts.slice(0, i + 1).join("/"));
+    });
+    const dirs = $("dirs");
+    dirs.innerHTML = "";
+    if (r.dirs.length === 0) {
+      dirs.innerHTML = '<div class="empty">No folders here.</div>';
+    }
+    for (const d of r.dirs) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.innerHTML = ICON_FOLDER;
+      b.appendChild(document.createTextNode(d));
+      b.onclick = () => openFolder(browsing === "" ? d : browsing + "/" + d);
+      dirs.appendChild(b);
+    }
+  }).catch((e) => alert("Can't open this folder: " + e.message));
+}
+
+$("dest").onclick = () => {
+  const picker = $("picker");
+  picker.hidden = !picker.hidden;
+  if (!picker.hidden) openFolder(destination || "");
+};
+$("cancel").onclick = () => { $("picker").hidden = true; };
+$("choose").onclick = () => {
+  api("POST", "/api/destination", { path: browsing }).then((s) => {
+    setDestination(s.destination);
+    $("picker").hidden = true;
+  }).catch((e) => alert("Can't use this folder: " + e.message));
+};
+$("mkdir").onclick = () => {
+  const name = prompt("New folder in " + shown(browsing) + ":");
+  if (!name || !name.trim()) return;
+  api("POST", "/api/mkdir", { path: browsing, name: name.trim() })
+    .then((r) => openFolder(r.path))
+    .catch((e) => alert("Can't create the folder: " + e.message));
+};
+
+// ---- Files
+
+function addRow(file) {
+  const li = document.createElement("li");
+  li.innerHTML = ICON_FILE + '<div class="body"><div class="name"></div><div class="meta"></div>' +
+    '<div class="bar"><div></div></div></div><div class="end"></div>';
+  li.querySelector(".name").textContent = file.name;
+  li.querySelector(".meta").textContent = size(file.size) + " · Waiting";
+  $("files").prepend(li);
+  return li;
+}
+
+function show(item, sent) {
+  const el = item.el;
+  const meta = el.querySelector(".meta");
+  const end = el.querySelector(".end");
+  const bar = el.querySelector(".bar");
+  const total = item.file.size;
+  if (item.state === "sending") {
+    const pct = total ? Math.floor(sent * 100 / total) : 0;
+    meta.textContent = size(sent) + " / " + size(total) + " · Transferring";
+    bar.firstChild.style.width = pct + "%";
+    end.textContent = pct + "%";
+  } else if (item.state === "done") {
+    el.firstChild.outerHTML = ICON_DONE;
+    meta.textContent = size(total) + " · Completed" +
+      (item.saved && item.saved !== item.file.name ? " as " + item.saved : "") +
+      " · " + shown(item.dir);
+    bar.hidden = true;
+    end.className = "end ok";
+    end.innerHTML = ICON_CHECK;
+  } else if (item.state === "failed") {
+    meta.textContent = "Failed: " + item.error;
+    meta.className = "meta bad";
+    bar.hidden = true;
+    end.className = "end bad";
+    end.textContent = "✕";
+  }
+}
+
+function enqueue(files) {
+  for (const file of files) {
+    const item = { file, dir: destination || "", state: "waiting" };
+    item.el = addRow(file);
+    queue.push(item);
+  }
+  next();
+}
+
+function next() {
+  if (sending || locked) return;
+  const item = queue.shift();
+  if (!item) return;
+  sending = true;
+  item.state = "sending";
+  show(item, 0);
+  const xhr = new XMLHttpRequest();
+  const query = new URLSearchParams({ dir: item.dir, name: item.file.name }).toString();
+  xhr.open("PUT", "/api/upload?" + query);
+  // A transfer that stops moving (the Kindle went to sleep, Wi-Fi Transfer was closed)
+  // fails after STALL ms instead of hanging.
+  const STALL = 20000;
+  let moved = Date.now();
+  const watch = setInterval(() => {
+    if (Date.now() - moved > STALL) xhr.abort();
+  }, 2000);
+  xhr.upload.onprogress = (e) => { moved = Date.now(); show(item, e.loaded); };
+  xhr.onabort = () => finish(false, "the Kindle stopped answering");
+  // All sent: the Kindle writes it out and answers, however long that takes.
+  xhr.upload.onload = () => clearInterval(watch);
+  xhr.onloadend = () => clearInterval(watch);
+  const finish = (ok, error, saved) => {
+    item.state = ok ? "done" : "failed";
+    item.error = error;
+    item.saved = saved;
+    show(item, item.file.size);
+    sending = false;
+    next();
+  };
+  xhr.onload = () => {
+    let body = {};
+    try { body = JSON.parse(xhr.responseText); } catch (e) { /* not JSON */ }
+    if (body.pin) {
+      // The Kindle wants the PIN (it was restarted): the file waits for it.
+      item.state = "waiting";
+      item.el.querySelector(".meta").textContent = size(item.file.size) + " · Waiting for the PIN";
+      item.el.querySelector(".end").textContent = "";
+      item.el.querySelector(".bar").firstChild.style.width = "0";
+      queue.unshift(item);
+      sending = false;
+      needPin();
+      return;
+    }
+    if (xhr.status === 200) finish(true, null, body.name);
+    else finish(false, body.error || ("HTTP " + xhr.status));
+  };
+  xhr.onerror = () => finish(false, "the Kindle can't be reached");
+  xhr.send(item.file);
+}
+
+$("browse").onclick = () => $("input").click();
+$("input").onchange = (e) => { enqueue(e.target.files); e.target.value = ""; };
+
+const drop = $("drop");
+["dragenter", "dragover"].forEach((t) => document.addEventListener(t, (e) => {
+  e.preventDefault();
+  drop.classList.add("over");
+}));
+["dragleave", "drop"].forEach((t) => document.addEventListener(t, (e) => {
+  e.preventDefault();
+  if (t === "drop" || e.target === document.documentElement || !e.relatedTarget) drop.classList.remove("over");
+}));
+document.addEventListener("drop", (e) => {
+  const files = [...e.dataTransfer.files].filter((f) => f.size > 0 || f.type !== "");
+  if (files.length) enqueue(files);
+});
+window.addEventListener("beforeunload", (e) => {
+  if (sending || queue.length) { e.preventDefault(); e.returnValue = ""; }
+});
+</script>
+</body>
+</html>

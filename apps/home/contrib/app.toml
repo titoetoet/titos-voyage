@@ -1,0 +1,6 @@
+# Launcher entry (PLAN.md, step 3, not built yet): /var/local/titos/app.toml
+name = "Titos"
+description = "Trình đọc EPUB"
+exec = "titos.sh"
+# The launcher releases the framebuffer and inputs while Titos runs.
+fullscreen = true

@@ -1,0 +1,5 @@
+The ui-<name>.svg icons are the one set of Titos and of the apps built on the ui crate
+(Notes, Calculator, Settings…), drawn by ui::widgets::draw_icon. The apps'
+dist.sh copy them next to each app; their emulators read them here.
+Mostly in the style of Lucide (https://lucide.dev, ISC license), some drawn for Titos
+and its apps.

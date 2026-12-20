@@ -1,0 +1,29 @@
+[package]
+name = "file-manager"
+version = "0.1.0"
+edition = "2021"
+# Links the ui crate (AGPL-3.0, from Plato).
+license = "AGPL-3.0-or-later"
+description = "File manager for the Kindle Oasis 3: browse, copy, move, rename, trash"
+
+[lib]
+name = "file_manager"
+path = "src/lib.rs"
+
+[[bin]]
+name = "file-manager"
+path = "src/bin/file-manager.rs"
+
+[[bin]]
+name = "file-manager-emulator"
+path = "src/bin/file-manager-emulator.rs"
+required-features = ["emulator"]
+
+[features]
+emulator = ["ui/emulator"]
+
+[dependencies]
+ui = { path = "../../crates/ui" }
+# EPUB title, author and cover only: rbook reads the archive. Not the `document` crate,
+# whose layout engine (Blitz, Stylo) would add ~13 MB to the binary for two strings and a picture.
+rbook = { version = "0.7.13", default-features = false }

@@ -1,0 +1,5 @@
+# Launcher entry (PLAN.md, step 3, not built yet): /var/local/settings/app.toml
+name = "Cài đặt"
+description = "Wi-Fi, Bluetooth, đèn, màn hình, nút lật trang, pin, bộ nhớ, giờ"
+exec = "settings.sh"
+fullscreen = true

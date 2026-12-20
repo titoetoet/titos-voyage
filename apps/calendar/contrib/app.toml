@@ -1,0 +1,5 @@
+# Launcher entry (PLAN.md, step 3, not built yet): /var/local/calendar/app.toml
+name = "Lịch"
+description = "Lịch âm dương, danh ngôn, sự kiện và nhắc việc"
+exec = "calendar.sh"
+fullscreen = true

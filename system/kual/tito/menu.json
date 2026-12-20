@@ -1,0 +1,13 @@
+{
+	"items": [
+		{
+			"name": "Titos",
+			"priority": 0,
+			"items": [
+				{ "name": "Start Titos", "priority": 1, "action": "/bin/sh", "params": "/mnt/us/extensions/tito/bin/start.sh" },
+				{ "name": "Probe hardware (koa2-probe.txt)", "priority": 2, "action": "/bin/sh", "params": "/mnt/us/extensions/tito/bin/probe.sh" },
+				{ "name": "Battery diagnosis (power-diag.txt)", "priority": 3, "action": "/bin/sh", "params": "/var/local/titos/scripts/power-diag.sh" }
+			]
+		}
+	]
+}

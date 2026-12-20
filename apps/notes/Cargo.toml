@@ -1,0 +1,26 @@
+[package]
+name = "notes"
+version = "0.1.0"
+edition = "2021"
+# Links the ui crate (AGPL-3.0, from Plato).
+license = "AGPL-3.0-or-later"
+description = "Standalone Markdown notes app for the Kindle Oasis 3"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "notes"
+path = "src/bin/notes.rs"
+
+[[bin]]
+name = "notes-emulator"
+path = "src/bin/notes-emulator.rs"
+required-features = ["emulator"]
+
+[features]
+emulator = ["dep:sdl2", "ui/emulator"]
+
+[dependencies]
+ui = { path = "../../crates/ui" }
+sdl2 = { version = "0.38.0", optional = true }

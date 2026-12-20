@@ -1,0 +1,5 @@
+# Launcher entry (PLAN.md, step 3, not built yet): /var/local/calculator/app.toml
+name = "Máy tính"
+description = "Máy tính khoa học (meval)"
+exec = "calculator.sh"
+fullscreen = true

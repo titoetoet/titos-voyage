@@ -1,0 +1,5 @@
+# Launcher entry (PLAN.md, step 3, not built yet): /var/local/sudoku/app.toml
+name = "Sudoku"
+description = "Sudoku 9×9 (rumenx-sudoku)"
+exec = "sudoku.sh"
+fullscreen = true

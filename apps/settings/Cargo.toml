@@ -1,0 +1,26 @@
+[package]
+name = "settings"
+version = "0.1.0"
+edition = "2021"
+# Links the ui crate (AGPL-3.0, from Plato).
+license = "AGPL-3.0-or-later"
+description = "Device settings for the Kindle Oasis 3 running Titos"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "settings"
+path = "src/bin/settings.rs"
+
+[[bin]]
+name = "settings-emulator"
+path = "src/bin/settings-emulator.rs"
+required-features = ["emulator"]
+
+[features]
+emulator = ["ui/emulator"]
+
+[dependencies]
+ui = { path = "../../crates/ui" }
+toml = "0.9.11"

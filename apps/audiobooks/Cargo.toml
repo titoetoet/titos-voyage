@@ -1,0 +1,32 @@
+[package]
+name = "audiobooks"
+version = "0.1.0"
+edition = "2021"
+# Links the ui crate (AGPL-3.0, from Plato). Library, chapter and tag logic ported from
+# shellbooks (MIT OR Apache-2.0, https://github.com/ducks/shellbooks).
+license = "AGPL-3.0-or-later"
+description = "Audiobooks: an audiobook player for the Kindle Oasis 3"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "audiobooks"
+path = "src/bin/audiobooks.rs"
+
+[[bin]]
+name = "audiobooks-emulator"
+path = "src/bin/audiobooks-emulator.rs"
+required-features = ["emulator"]
+
+[features]
+emulator = ["ui/emulator"]
+
+[dependencies]
+ui = { path = "../../crates/ui" }
+serde = { version = "1.0.228", features = ["derive"] }
+# Pure Rust decoding (no C to cross-compile): mp3, AAC in m4b/m4a, FLAC, Vorbis, WAV.
+symphonia = { version = "0.5.4", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "ogg", "vorbis", "wav", "pcm"] }
+# Tags and chapters (as in shellbooks).
+mp4ameta = "0.13"
+id3 = "1.16"

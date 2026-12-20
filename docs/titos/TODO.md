@@ -1,0 +1,3 @@
+- Chưa làm: ePUB renderer: RTL.
+- Chưa làm: Metadata view.
+- Applications: Notes (xong), Terminal (chưa), Browser (thay bằng Full page trong Reader).

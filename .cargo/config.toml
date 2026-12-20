@@ -1,0 +1,31 @@
+# Kindle Oasis 3: i.MX7D, Cortex-A7 (NEON, VFPv4). The linker is Zig, through cargo-zigbuild.
+[target.arm-unknown-linux-gnueabihf]
+rustflags = [
+  "-C", "target-cpu=cortex-a7",
+  # Do not drop: without it Titos segfaults in ld.so before main() on the Kindle.
+  # The Kindle's ld.so (glibc 2.20) handles .rel.dyn and .rel.plt as one block when
+  # BIND_NOW is set, assuming .rel.plt follows .rel.dyn (GNU ld's layout).
+  # lld puts .ARM.exidx in between, which then gets read as relocations.
+  # Lazy binding keeps both tables separate.
+  "-C", "link-arg=-Wl,-z,lazy",
+]
+
+# Kindle Oasis 2 and Voyage: their last firmwares, 5.16.2.1.1 and 5.13.6, are soft-float
+# (deploy/target.sh): one build for both. The ABI stays soft (floats passed in integer registers,
+# /lib/ld-linux.so.3), but the code uses the FPU and NEON ("softfp", as the kindlepw2 toolchain).
+# The Voyage's i.MX6 SoloLite is a Cortex-A9: VFPv3 and NEON, but no VFPv4 (no fused
+# multiply-add: vfma/vfms are undefined instructions there, SIGILL). So the baseline is the
+# Cortex-A9, which the Oasis 2's Cortex-A7 runs as well. Built for the Cortex-A7 (+vfp4) as before,
+# the binaries had vfma/vfms in them (kurbo, pxfm: checked 2026-12-20 with llvm-objdump), and Titos
+# would have died on the Voyage at its first f32::mul_add. rustc warns that `soft-float` is an
+# unstable target feature, the build is fine. Only std itself stays pure soft-float.
+[target.armv7-unknown-linux-gnueabi]
+rustflags = [
+  "-C", "target-cpu=cortex-a9",
+  "-C", "target-feature=-soft-float,+vfp3,+neon,-vfp4,+read-tp-tpidruro",
+  # TLS: read the thread pointer from CP15 (TPIDRURO) instead of calling __aeabi_read_tp, which
+  # zig's glibc 2.19 stubs export but the Kindle's real glibc 2.20 doesn't (2026-12-11: "undefined
+  # symbol: __aeabi_read_tp", 248 calls in Tito).
+  # The same ld.so bug as on the Oasis 3 (see above): lazy binding.
+  "-C", "link-arg=-Wl,-z,lazy",
+]

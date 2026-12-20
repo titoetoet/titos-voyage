@@ -1,0 +1,35 @@
+[package]
+name = "document"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Books for the reader: a narrow API (`Book`) over an EPUB/HTML engine."
+
+[dependencies]
+graphics = { path = "../graphics" }
+anyhow = "1.0.100"
+entities = "1.0.1"
+fxhash = "0.2.1"
+lazy_static = "1.5.0"
+regex = "1.12.2"
+serde = { version = "1.0.228", features = ["derive"] }
+zip = "7.0.0"
+# Hyphenation: TeX patterns in `hyphenation-patterns/` (zstd-compressed on the Kindle; zstd is
+# already used by `zip`).
+kl-hyphenate = "0.7.3"
+zstd = { version = "0.13.3", default-features = false }
+# The engine behind `Book`: rbook reads the EPUB, Blitz (Stylo, Taffy, Parley) lays it out,
+# `blitz::paint` paints (skrifa's outlines, tiny-skia's coverage). Versions as in
+# primitive-browser/, which runs them on the Kindle.
+rbook = { version = "0.7.13", default-features = false, features = ["threadsafe"] }
+blitz-html = "=0.3.0-beta.4"
+blitz-dom = { version = "=0.3.0-beta.4", default-features = false, features = ["svg", "floats", "complex-scripts"] }
+blitz-paint = "=0.3.0-beta.4"
+blitz-traits = "=0.3.0-beta.4"
+anyrender = "0.14"
+kurbo = "0.13"
+peniko = "0.6"
+skrifa = { version = "0.44", default-features = false, features = ["std", "autohint_shaping"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+parley = { version = "=0.12.0", default-features = false, features = ["std"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

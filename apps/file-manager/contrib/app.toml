@@ -1,0 +1,5 @@
+# Launcher entry (PLAN.md, step 3, not built yet): /var/local/file-manager/app.toml
+name = "File Manager"
+description = "Duyệt, chép, chuyển, đổi tên, xoá file trên /mnt/us"
+exec = "file-manager.sh"
+fullscreen = true

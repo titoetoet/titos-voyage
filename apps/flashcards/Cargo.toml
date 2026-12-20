@@ -1,0 +1,28 @@
+[package]
+name = "flashcards"
+version = "0.1.0"
+edition = "2021"
+# Links the ui crate (AGPL-3.0, from Plato).
+license = "AGPL-3.0-or-later"
+description = "Flashcards with the FSRS scheduler for the Kindle Oasis 3"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "flashcards"
+path = "src/bin/flashcards.rs"
+
+[[bin]]
+name = "flashcards-emulator"
+path = "src/bin/flashcards-emulator.rs"
+required-features = ["emulator"]
+
+[features]
+emulator = ["ui/emulator"]
+
+[dependencies]
+ui = { path = "../../crates/ui" }
+# fsrs 7.0.0, patched to build with Rust 1.92 (vendor/fsrs/PATCHED.md).
+fsrs = { path = "../../vendor/fsrs" }
+serde = { version = "1.0.228", features = ["derive"] }

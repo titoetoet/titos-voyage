@@ -1,0 +1,64 @@
+[package]
+authors = ["Bastien Dejean <nihilhill@gmail.com>", "Titos contributors"]
+name = "titos"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Titos' home: library, reader, feeds, insights, its settings"
+
+# Titos' own code (views, reader, library, settings…), used by the two binaries.
+[lib]
+name = "home"
+path = "src/lib.rs"
+
+[[bin]]
+name = "titos"
+path = "src/main.rs"
+
+# Titos on the PC (SDL2), emulating a Kindle Oasis 3: apps/home/run-emulator.sh.
+[[bin]]
+name = "titos-emulator"
+path = "src/bin/titos-emulator.rs"
+required-features = ["emulator"]
+
+[dependencies]
+graphics = { path = "../../crates/graphics" }
+document = { path = "../../crates/document" }
+platform = { path = "../../crates/platform" }
+ui = { path = "../../crates/ui" }
+anyhow = "1.0.100"
+chrono = { version = "0.4.42", features = ["serde", "clock"], default-features = false }
+downcast-rs = "2.0.2"
+# Web pages for the reader (`web`): readability and the DOM, on the html5ever Blitz uses.
+dom_smoothie = "0.20.0"
+dom_query = "0.30.0"
+flate2 = "1.1.5"
+fxhash = "0.2.1"
+globset = "0.4.18"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+indexmap = { version = "2.13.0", features = ["serde"] }
+lazy_static = "1.5.0"
+libc = "0.2.180"
+nix = { version = "0.30.1", features = ["fs", "ioctl", "signal"] }
+percent-encoding = "2.3.2"
+png = "0.18.0"
+rand_core = "0.9.3"
+rand_xoshiro = "0.7.0"
+regex = "1.12.2"
+septem = "1.1.0"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+toml = "0.9.11"
+url = "2.5.8"
+walkdir = "2.5.0"
+zip = "7.0.0"
+sdl2 = { version = "0.38.0", optional = true }
+sha2 = "0.10"
+minisign-verify = "0.2"
+
+[features]
+emulator = ["dep:sdl2", "ui/emulator"]
+
+[dev-dependencies]
+# A card saved by the reader (`crossapp`) read back by Flashcards' own deck reader.
+flashcards = { path = "../flashcards" }

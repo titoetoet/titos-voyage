@@ -1,0 +1,26 @@
+[package]
+name = "titos-apps"
+version = "0.1.0"
+edition = "2021"
+# Links the ui crate (AGPL-3.0, from Plato).
+license = "AGPL-3.0-or-later"
+description = "The apps on the ui crate in one binary, picked by the name it is started as"
+publish = false
+
+[[bin]]
+name = "titos-apps"
+path = "src/main.rs"
+
+[dependencies]
+ui = { path = "../../crates/ui" }
+calculator = { path = "../calculator" }
+calendar_app = { package = "calendar", path = "../calendar" }
+# The calendar's data (Calendar's main uses it by this name).
+calendar = { package = "titos-calendar", path = "../../crates/calendar" }
+flashcards = { path = "../flashcards" }
+audiobooks = { path = "../audiobooks" }
+settings = { path = "../settings" }
+notes = { path = "../notes" }
+sudoku = { path = "../sudoku" }
+wifi-transfer = { path = "../wifi-transfer" }
+file-manager = { path = "../file-manager" }

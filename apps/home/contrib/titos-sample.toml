@@ -1,0 +1,167 @@
+# Titos' settings, `titos.toml` in Titos' folder (/var/local/titos on the Kindle): a sample
+# with every key and its default. Titos writes the file when it quits; the Settings app and
+# the Quick Panel change it while Titos is stopped. Every key can be left out: Titos then
+# takes its default. An old `Settings.toml` (Plato's schema) next to it is moved here once,
+# when Titos starts, and kept as `Settings.toml.old`.
+
+[appearance]
+# Dark pages in the reader (white on black). Only the reader: Home, menus and the apps stay
+# black on white, an e-ink screen ghosts too much inverted. Also the reader's Aa → Theme.
+dark-mode = false
+# The font of Titos' screens and every app (books keep their own).
+# Possible values: "noto-sans", "noto-serif", "libertinus-serif".
+font = "noto-sans"
+# The icons: "default" (Titos'), or the name of an icon pack, a folder in /mnt/us/icons
+# of SVG icons named as Titos' (ui-wifi.svg…); an icon a pack lacks is Titos'.
+icons = "default"
+
+[reading]
+# Which page-turn button turns forward. Possible values: "natural", "inverted".
+button-scheme = "natural"
+# Left out: the screen follows the device. Possible values: "portrait", "landscape",
+# "current" (stays as it is).
+# rotation-lock = "current"
+# At the end of a book. Possible values: "close", "notify".
+finished = "notify"
+# A thin line at the bottom of the page shows how far into the book it is.
+progress-line = false
+# Sliding a finger along the page's left edge sets the brightness, the right edge the warmth.
+edge-light = true
+# The folder of your own fonts, next to the ones Titos ships.
+font-folder = "/mnt/us/fonts"
+font-family = "Libertinus Serif"
+# The size of the text, and the smallest and largest the reader offers, in points.
+font-size = 11.0
+min-font-size = 5.5
+max-font-size = 28.0
+# Possible values: "left", "right", "center", "justify".
+text-align = "justify"
+# The margins, and the smallest and largest offered, in millimeters.
+margin-width = 8
+min-margin-width = 0
+max-margin-width = 10
+# In ems.
+line-height = 1.2
+# Lay books out with Titos' style only, not the book's own.
+ignore-book-css = false
+# A web link tapped in a book is added to this file (left out: nothing happens).
+# web-links-file = "/mnt/us/links.txt"
+
+# Holding a page-turn button (600 ms or more) instead of pressing it: the upper and the
+# lower button as the Kindle is held. A quick press still turns the page.
+# Possible values: "none" (turn the page), "toggle-dark", "toggle-frontlight",
+# "toggle-bookmark", "refresh", "touch-lock", "chapter".
+[reading.button-hold]
+top = "toggle-dark"
+bottom = "toggle-bookmark"
+
+[reading.line-breaking]
+# The penalty for hyphenated lines. The maximum value is 10_000.
+hyphen-penalty = 50
+# The stretch/shrink tolerance of inter-word spaces.
+stretch-tolerance = 1.26
+
+# A full refresh of the screen every `every` page turns, every `every-dark` in dark mode.
+# Zero means never. Per kind of book: [reading.full-refresh.kinds.epub] every, every-dark.
+[reading.full-refresh]
+every = 8
+every-dark = 6
+
+[reading.touch]
+# The size of the edges and the corners for two-finger taps, relative to half the
+# screen's smaller side.
+edge-width = 0.6
+corner-width = 0.4
+# A swipe into the bottom right corner. Possible values: "toggle-dithered",
+# "toggle-inverted".
+bottom-right-gesture = "toggle-dithered"
+# Where a tap turns the page. "kindle": the left quarter goes back, the rest of the page
+# forward, a band along the top and the bottom shows the bars. "columns": the left fifth
+# back, the right fifth forward, the middle the bars.
+tap-zones = "kindle"
+
+[light]
+on = true
+# In percent.
+intensity = 0.0
+warmth = 0.0
+
+# Warmer at night: from `start` the warmth rises to `target` (percent) at `end`, and goes
+# back to 0 at `morning`.
+[light.warmth-schedule]
+enabled = false
+start = "20:00"
+end = "23:00"
+morning = "07:00"
+target = 50.0
+
+# The frontlight window's presets: the levels for a time of day.
+# [[light.presets]]
+# time = "07:30"
+# intensity = 20.0
+# warmth = 0.0
+
+# From `start` to `morning`: dark pages in the reader, Wi-Fi off.
+[night]
+dark = false
+wifi-off = false
+start = "22:00"
+morning = "07:00"
+
+[rest]
+# The screens shown while sleeping and when powered off.
+# Possible values: "logo:", "cover:", "cover-banner:", "highlight:", "clock:",
+# "/path/to/image/file" (relative to Titos' folder when not absolute).
+sleep-screen = "logo:"
+power-off-screen = "logo:"
+# Battery levels, in percent: a warning below `battery-warning`, the Kindle powered off
+# below `battery-power-off`.
+battery-warning = 10.0
+battery-power-off = 3.0
+
+[home]
+# Possible values: "classic", "dashboard", "wibu".
+layout = "classic"
+# The picture behind the home screen: "titos:" (Titos' drawings), "none:" (plain white)
+# or the path of a picture, faded to keep text readable.
+picture = "titos:"
+# The clock's and the date's formats:
+# https://docs.rs/chrono/latest/chrono/format/strftime/index.html
+time-format = "%-I:%M %p"
+date-format = "%A, %B %-d, %Y"
+# The library shown: its index in [[home.libraries]], from 0.
+library = 0
+# The trash's size limit, in bytes: past it, the oldest books in it are deleted.
+trash-size-limit = 33_554_432
+
+# More libraries: more [[home.libraries]] entries.
+[[home.libraries]]
+name = "Documents"
+path = "/mnt/us/documents"
+# Possible values: "database", "filesystem".
+mode = "database"
+# Possible values: "opened", "added", "status", "progress", "title", "year", "author",
+# "series", "pages", "size", "kind", "file-name", "file-path".
+sort = "opened"
+
+[home.import]
+# Look for new books when Titos starts.
+at-start = true
+# When a book changes, read its metadata again.
+sync-metadata = true
+# The kinds of the books whose metadata is read.
+metadata-kinds = ["epub"]
+# The kinds of the files imported. Titos only reads EPUB.
+kinds = ["epub"]
+
+[connections]
+wifi = false
+
+[update]
+# Where Titos' releases are (docs/titos/UPDATE.md): a folder with latest.json, by default Titos'
+# GitHub releases. Empty: no updates.
+url = "https://github.com/titoetoet/titos/releases/latest/download/"
+# "stable" (latest.json) or "beta" (beta.json).
+channel = "stable"
+# Look for a new release when Wi-Fi comes on, at most once a day. Never installs by itself.
+daily-check = true
