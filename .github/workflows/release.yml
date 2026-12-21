@@ -46,7 +46,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       MISE_YES: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Số build = số commit + 1574 (apps/home/dist.sh): cần cả lịch sử.
           fetch-depth: 0
@@ -67,7 +67,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.local/share/mise/installs
