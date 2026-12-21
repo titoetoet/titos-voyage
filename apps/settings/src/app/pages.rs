@@ -519,6 +519,7 @@ impl SettingsApp {
                 wifi_off: c.night_wifi_off(),
             }),
             now,
+            warmth_lane: CURRENT_DEVICE.has_natural_light(),
         }
     }
 

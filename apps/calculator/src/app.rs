@@ -41,6 +41,10 @@ const KEY_RADIUS: f32 = 22.0;
 const EXPR_H: f32 = 110.0;
 const RESULT_H: f32 = 160.0;
 const HISTORY_ROW: f32 = 84.0;
+// History rows the display keeps room for: on a shorter screen (the Voyage's 1448 px) the
+// keys get shorter, down to KEY_H_MIN, rather than the history disappearing.
+const HISTORY_ROWS_MIN: f32 = 2.0;
+const KEY_H_MIN: f32 = 96.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Key {
@@ -199,11 +203,20 @@ impl CalcApp {
         fs::write(PREFS_PATH, prefs).map_err(|e| eprintln!("Can't write {}: {}.", PREFS_PATH, e)).ok();
     }
 
+    /// A key's height: KEY_H (Oasis), less when the screen is too short for the display to
+    /// show HISTORY_ROWS_MIN history rows above the expression and the result.
+    fn key_h(&self) -> i32 {
+        let head = px(STATUS_BAR_HEIGHT) + px(HEADER_HEIGHT);
+        let display = px(RESULT_H) + px(EXPR_H) + 2 * px(12.0) + px(HISTORY_ROWS_MIN * HISTORY_ROW);
+        let room = self.rect.height() as i32 - head - px(MARGIN) - ROWS as i32 * px(KEY_GAP) - display;
+        (room / ROWS as i32).clamp(px(KEY_H_MIN), px(KEY_H))
+    }
+
     fn regions(&self) -> Regions {
         let r = self.rect;
         let status = r.min.y + px(STATUS_BAR_HEIGHT);
         let head = status + px(HEADER_HEIGHT);
-        let keys_h = ROWS as i32 * px(KEY_H) + (ROWS as i32 - 1) * px(KEY_GAP);
+        let keys_h = ROWS as i32 * self.key_h() + (ROWS as i32 - 1) * px(KEY_GAP);
         let keypad_top = r.max.y - px(MARGIN) - keys_h;
         Regions {
             status: rect![r.min.x, r.min.y, r.max.x, status],
@@ -220,8 +233,9 @@ impl CalcApp {
         let width = keypad.width() as i32 - 2 * m;
         let x0 = keypad.min.x + m + (width + gap) * col as i32 / COLUMNS as i32;
         let x1 = keypad.min.x + m + (width + gap) * (col as i32 + 1) / COLUMNS as i32 - gap;
-        let y0 = keypad.min.y + gap + row as i32 * (px(KEY_H) + gap);
-        rect![x0, y0, x1, y0 + px(KEY_H)]
+        let key_h = self.key_h();
+        let y0 = keypad.min.y + gap + row as i32 * (key_h + gap);
+        rect![x0, y0, x1, y0 + key_h]
     }
 
     fn key_at(&self, point: Point) -> Option<(usize, usize)> {

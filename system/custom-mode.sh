@@ -53,6 +53,18 @@ mkdir -p "$STATE" "$BASE"
 log() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
 
 is_running() { initctl status "$1" 2>/dev/null | grep -q 'start/'; }
+
+# Framework của Amazon đã lên. Oasis, Paperwhite 12: job kppmainapp (Home là app riêng). Voyage
+# (FW 5.13.6): không có job đó ("Unknown job"), Home là booklet trong framework (cvm): chờ sự kiện
+# framework_ready mới (so với READY0, đếm trước khi start GUI) trong syslog. Không dùng activeApp của
+# appmgrd: nó còn giữ app của lần trước, các job sau sẽ bị start trước khi framework ready.
+has_kpp() { initctl status kppmainapp >/dev/null 2>&1; }
+ready_events() { c=$(grep -c 'emiting_event:framework_ready' /var/log/messages 2>/dev/null); echo "${c:-0}"; }
+gui_ready() {
+    if has_kpp; then is_running kppmainapp
+    else [ "$(ready_events)" -gt "${READY0:-0}" ] && is_running framework; fi
+}
+gui_up() { if has_kpp; then is_running kppmainapp; else is_running framework; fi; }
 job_exists() { initctl status "$1" >/dev/null 2>&1; }
 
 in_list() { # in_list tên "danh sách"
@@ -245,6 +257,29 @@ cmd_on() {
     fi
 }
 
+# Màn hình về hướng dọc trước khi trả cho UI Amazon. Titos tự xoay về khi thoát (crates/ui/src/app.rs,
+# chỉ khi đang ngang); đây là cho lúc nó chết giữa chừng. Dọc: fb0 rotate 0, Voyage 3 (panel nằm
+# ngang; đo FW 5.13.6, 2026-12-21). Voyage không có cảm biến nghiêng, không ai xoay lại cho UI Amazon:
+# về đúng 3, kể cả từ dọc lộn ngược. Máy khác: chỉ khi đang ngang, lộn ngược thì awesome lo.
+FB_ROTATE=${CUSTOM_FB_ROTATE:-/sys/class/graphics/fb0/rotate}
+fb_upright() {
+    rot=$(cat "$FB_ROTATE" 2>/dev/null) || return 0
+    m=${TITOS_MODEL:-}
+    if [ -z "$m" ]; then
+        for f in "$BASE/kindle-model.sh" /var/local/titos/scripts/kindle-model.sh; do
+            [ -f "$f" ] || continue
+            # shellcheck disable=SC1090
+            . "$f" && m=$(kindle_model "${TITOS_USID:-/proc/usid}")
+            break
+        done
+    fi
+    case "$m" in
+        kv|voyage|kindlevoyage) up=3; [ "$rot" = 3 ] && return 0 ;;
+        *) up=0; [ $(( (rot - up) % 2 )) = 0 ] && return 0 ;;
+    esac
+    echo "$up" > "$FB_ROTATE" 2>/dev/null && log "fb0 rotate $rot → $up (dọc)" || log "LỖI: không đặt được fb0 rotate $up"
+}
+
 cmd_off() {
     cancel_revert
     if [ ! -s "$STOPPED" ]; then
@@ -253,6 +288,7 @@ cmd_off() {
         log "không có gì để bật lại"; exit 0
     fi
     log "OFF – trước: $(mem)"
+    fb_upright
     # Cả quá trình mất gần một phút (~12 giây chuẩn bị, ~40–56 giây framework): hiện thanh tiến trình.
     progress begin amazon
     progress stage 0 20 12 0 amazon-prep
@@ -267,13 +303,14 @@ cmd_off() {
     # KHÔNG start tay các job khác trước khi framework ready: stored bị start sớm được tính là một lần
     # restart, năm lần liên tiếp thì máy tự reboot (Aristotle takeover.sh). Nhiều job tự lên lại
     # theo framework_ready.
+    READY0=$(ready_events)
     (cd / && start "$GUI") >/dev/null 2>&1
     log "đã start $GUI, chờ framework_ready (thường ~40 giây)…"
     # handover: Home của Amazon vẽ đè cả màn hình là thanh tự dừng.
     progress stage 20 98 42 1 amazon-gui
     i=0
-    while ! is_running kppmainapp && [ $i -lt 120 ]; do sleep 2; i=$((i + 2)); done
-    is_running kppmainapp && log "framework ready sau ~${i}s" || log "CẢNH BÁO: kppmainapp chưa chạy sau 120s"
+    while ! gui_ready && [ $i -lt 120 ]; do sleep 2; i=$((i + 2)); done
+    gui_ready && log "framework ready sau ~${i}s" || log "CẢNH BÁO: framework chưa ready sau 120s"
     progress end refresh
 
     # Job nào vẫn chưa lên lại thì mới start tay. Job không lên được thì giữ trong danh sách, để
@@ -282,7 +319,7 @@ cmd_off() {
     : > "$left"
     while read -r job; do
         case $job in
-            "$GUI") is_running "$GUI" && is_running kppmainapp || echo "$job" >> "$left" ;;
+            "$GUI") is_running "$GUI" && gui_up || echo "$job" >> "$left" ;;
             x) is_running x || echo "$job" >> "$left" ;;
             *)  is_running "$job" && continue
                 if start "$job" >/dev/null 2>&1; then log "đã start $job"

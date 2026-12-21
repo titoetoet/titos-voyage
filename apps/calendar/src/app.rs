@@ -44,6 +44,9 @@ const QUOTE_H: f32 = 150.0;
 const NAV_H: f32 = 84.0;
 const WEEKDAYS_H: f32 = 52.0;
 const ROW_H: f32 = 108.0;
+// A short body (the Voyage's 1448 px): a one-line quote, and grid rows down to this.
+const QUOTE_SHORT_H: f32 = 108.0;
+const MIN_ROW_H: f32 = 84.0;
 const DAY_TITLE_H: f32 = 64.0;
 const AGENDA_ROW: f32 = 92.0;
 const EDIT_ROW: f32 = 128.0;
@@ -308,12 +311,28 @@ impl CalendarApp {
         calendar::month_grid(self.month)
     }
 
+    /// The heights of the quote and of the grid's rows: as drawn where six weeks and a row
+    /// of the day's events fit below the tear-off page (Oasis), else (a short screen: the
+    /// Voyage) a one-line quote and shorter rows. Six weeks whatever the month, so that the
+    /// rows keep their height from a month to the next.
+    fn month_sizes(&self) -> (i32, i32) {
+        let b = self.regions().body;
+        let fixed = px(24.0) + px(CARD_H) + px(NAV_H) + px(WEEKDAYS_H) + px(8.0) + px(DAY_TITLE_H) + px(AGENDA_ROW);
+        let room = b.height() as i32 - fixed;
+        if px(QUOTE_H) + 6 * px(ROW_H) <= room {
+            return (px(QUOTE_H), px(ROW_H));
+        }
+        let quote = px(QUOTE_SHORT_H);
+        (quote, ((room - quote) / 6).clamp(px(MIN_ROW_H), px(ROW_H)))
+    }
+
     /// The tear-off page, the quote, the month bar, the weekdays, the grid, the day's events.
     fn month_layout(&self) -> (Rectangle, Rectangle, Rectangle, Rectangle, Rectangle, Rectangle) {
         let b = self.regions().body;
         let m = px(MARGIN);
+        let (quote_h, row_h) = self.month_sizes();
         let card = rect![b.min.x + m, b.min.y + px(24.0), b.max.x - m, b.min.y + px(24.0) + px(CARD_H)];
-        let quote = rect![b.min.x + m, card.max.y, b.max.x - m, card.max.y + px(QUOTE_H)];
+        let quote = rect![b.min.x + m, card.max.y, b.max.x - m, card.max.y + quote_h];
         if self.expanded {
             let agenda = rect![b.min.x, quote.max.y, b.max.x, b.max.y];
             let none = rect![0, 0, 0, 0];
@@ -321,7 +340,7 @@ impl CalendarApp {
         }
         let nav = rect![b.min.x + m, quote.max.y, b.max.x - m, quote.max.y + px(NAV_H)];
         let weekdays = rect![b.min.x + m, nav.max.y, b.max.x - m, nav.max.y + px(WEEKDAYS_H)];
-        let grid = rect![b.min.x + m, weekdays.max.y, b.max.x - m, weekdays.max.y + self.weeks().len() as i32 * px(ROW_H)];
+        let grid = rect![b.min.x + m, weekdays.max.y, b.max.x - m, weekdays.max.y + self.weeks().len() as i32 * row_h];
         let agenda = rect![b.min.x, grid.max.y + px(8.0), b.max.x, b.max.y];
         (card, quote, nav, weekdays, grid, agenda)
     }
@@ -335,14 +354,15 @@ impl CalendarApp {
 
     fn day_cells(&self) -> Vec<(NaiveDate, Rectangle)> {
         let (.., grid, _) = self.month_layout();
+        let row_h = self.month_sizes().1;
         let w = grid.width() as i32;
         let mut cells = Vec::new();
         for (row, week) in self.weeks().iter().enumerate() {
             for (col, day) in week.iter().enumerate() {
                 let x0 = grid.min.x + w * col as i32 / 7;
                 let x1 = grid.min.x + w * (col as i32 + 1) / 7;
-                let y0 = grid.min.y + row as i32 * px(ROW_H);
-                cells.push((*day, rect![x0, y0, x1, y0 + px(ROW_H)]));
+                let y0 = grid.min.y + row as i32 * row_h;
+                cells.push((*day, rect![x0, y0, x1, y0 + row_h]));
             }
         }
         cells
@@ -950,7 +970,8 @@ impl CalendarApp {
         let mut lines = wrap_words(fonts, &st, &format!("“{}”", q.text), width);
         let m = metrics(fonts, &st);
         let line_h = px(56.0);
-        let max_lines = 2;
+        // One line where the quote is short (`month_sizes`).
+        let max_lines = if area.height() as i32 >= px(QUOTE_H) { 2 } else { 1 };
         if lines.len() > max_lines {
             lines.truncate(max_lines);
             if let Some(last) = lines.last_mut() {
@@ -1009,6 +1030,8 @@ impl CalendarApp {
         let num_bold = bold(70);
         let small = sans(44);
         let small_bold = bold(44);
+        // The offsets inside a cell follow its height (shorter rows on a short screen).
+        let at = |cell: &Rectangle, y: f32| cell.min.y + (px(y) as i64 * cell.height() as i64 / px(ROW_H) as i64) as i32;
         for (day, cell) in self.day_cells() {
             let inside = day.month() == self.month.month();
             let today = day == self.today;
@@ -1022,12 +1045,12 @@ impl CalendarApp {
             let holiday = lunar::holiday(day).is_some();
             let off = lunar::is_day_off(day) || day.weekday() == ui::chrono::Weekday::Sun;
             let fg = if today { WHITE } else if inside { BLACK } else { GRAY10 };
-            let top = rect![cell.min.x, cell.min.y + px(10.0), cell.max.x, cell.min.y + px(66.0)];
+            let top = rect![cell.min.x, at(&cell, 10.0), cell.max.x, at(&cell, 66.0)];
             draw_centered(fb, fonts, if off || today { &num_bold } else { &num }, &day.day().to_string(), &top, fg);
             let l = LunarDate::from_solar(day);
             let (text, st) = if l.day == 1 || l.day == 15 { (l.short(), &small_bold) } else { (l.day.to_string(), &small) };
             let lf = if today { GRAY13 } else if inside { GRAY06 } else { GRAY10 };
-            let lunar_r = rect![cell.min.x, cell.min.y + px(62.0), cell.max.x, cell.min.y + px(96.0)];
+            let lunar_r = rect![cell.min.x, at(&cell, 62.0), cell.max.x, at(&cell, 96.0)];
             draw_centered(fb, fonts, st, &text, &lunar_r, lf);
             // Events: dots in the top right corner; a holiday: a small star at the top left.
             let n = occurrences.iter().filter(|(_, o)| o.start.date() <= day && (o.end.date() > day || o.start.date() == day)).count();

@@ -63,15 +63,23 @@ LOG=/var/local/titos/usb-ssh.log
 # from another shell, so the cause is unknown. In if any of the charger's `pluggedin`, `present`
 # or `online` says 1 (the three go 1 and 0 together on a real plug and unplug, measured the same
 # day); `watch` also wants it out twice in a row. Each read goes to $CABLE_SEEN for the log.
+# The Voyage's charger is a MAX77696, without `pluggedin`: `present` only, `online` stays 1 after
+# the cable comes out (sampled every 0.5 s, FW 5.13.6, 2026-12-21: `present` 1 → 0 → 1 with the
+# cable, as max77696-uic/present and wario_charger0/connected; `online` 1 all along).
 CHARGER_DIR=/sys/class/power_supply/max77796-charger
-CHARGER=$CHARGER_DIR/pluggedin
+CHARGER_FILES="pluggedin present online"
+if [ ! -d "$CHARGER_DIR" ] && [ -d /sys/class/power_supply/max77696-charger ] ; then
+	CHARGER_DIR=/sys/class/power_supply/max77696-charger
+	CHARGER_FILES=present
+fi
+CHARGER=$CHARGER_DIR/present
 cable() {
 	if [ -r "$CHARGER" ] ; then
 		# `read`, not `cat`: no process (`watch` asks every few seconds).
 		CABLE_SEEN=
-		for f in pluggedin present online ; do
+		for f in $CHARGER_FILES ; do
 			v=
-			read -r v < "$CHARGER_DIR/$f" 2> /dev/null
+			{ read -r v < "$CHARGER_DIR/$f" ; } 2> /dev/null
 			CABLE_SEEN="$CABLE_SEEN $f=${v:-?}"
 			[ "$v" = 1 ] && return 0
 		done
@@ -81,6 +89,27 @@ cable() {
 		case "$(cat "$f" 2> /dev/null)" in
 			configured|1) return 0 ;;
 		esac
+	done
+	return 1
+}
+
+# /mnt/us can't go to the computer: a file on it is mounted as a loop device (the Voyage keeps
+# Titos in /mnt/us/titos-voyage/titos.ext3, its /var/local being too small). volumd unmounts the
+# userstore lazily for the drive mode, so the Kindle would go on writing to the FAT the computer
+# has mounted (2026-12-21, Voyage: 70 s of it). Loop devices on /dev (the userstore's own) or on
+# the rootfs (Amazon's .sqsh) don't count.
+pinned() {
+	for f in /sys/block/loop*/loop/backing_file ; do
+		b=$(cat "$f" 2> /dev/null) || continue
+		case "$b" in
+			''|/dev/*) continue ;;
+			/mnt/us/*|/mnt/base-us/*) ;;
+			# Seen from a userstore mounted again after a drive mode: relative to it.
+			*) [ -e "/mnt/base-us$b" ] || continue ;;
+		esac
+		n=${f#/sys/block/loop}
+		n=${n%%/*}
+		grep -q -E "^/dev/(loop/$n|loop$n) " /proc/mounts && { PINNED=$b ; return 0 ; }
 	done
 	return 1
 }
@@ -320,9 +349,9 @@ say() {
 	done
 }
 
-# The touch screen. Its raw coordinates are the screen's when fb0's rotate is 0; the other
-# rotations mirror and swap them as Titos does (device.rs, should_mirror_axes: Titos writes its
-# rotation to fb0 as is).
+# The touch screen. Its raw coordinates are the screen's when the Kindle is held upright (fb0's
+# rotate UPRIGHT: 0, 3 on the Voyage); the other rotations mirror and swap them as Titos does
+# (device.rs, should_mirror_axes and to_canonical: Titos writes its rotation to fb0 as is).
 # cyttsp5_mt: event8 on the Oasis 3, event9 on the Oasis 2 (event8 is its accelerometer there).
 TOUCH_EVENT=$(awk '/^N: Name="cyttsp5_mt"/ { t = 1 } t && /^H: Handlers=/ { for (i = 2; i <= NF; i++) if ($i ~ /^event/) { print $i; exit } }' \
 	/proc/bus/input/devices 2> /dev/null)
@@ -333,10 +362,13 @@ FB_ROTATE=/sys/class/graphics/fb0/rotate
 # words and the button, placed for its screen.
 PANEL_W=1264
 PANEL_H=1680
+UPRIGHT=0
 VOYAGE=
 # shellcheck disable=SC1091
 if [ -f "$(dirname "$0")/kindle-model.sh" ] && . "$(dirname "$0")/kindle-model.sh" && [ "$(kindle_model)" = kv ] ; then
 	VOYAGE=1
+	# Its panel is landscape: upright is rotate 3 (device.rs, startup_rotation; FW 5.13.6).
+	UPRIGHT=3
 	PANEL_W=1072
 	PANEL_H=1448
 	[ -n "$TOUCH_EVENT" ] || TOUCH_DEV=/dev/input/event1
@@ -347,11 +379,13 @@ SCREENS=$(dirname "$0")/usb-drive
 
 # The way the Kindle is held now (eips draws in that orientation), the screen for it and its
 # Eject button, in screen pixels: EJECT (x y width height).
+# ROT: the rotation from upright (0 portrait, 1 and 3 landscape, 2 upside down), whatever the model.
 layout() {
 	ROT=$(cat "$FB_ROTATE" 2> /dev/null)
+	ROT=$(((4 + ${ROT:-$UPRIGHT} - UPRIGHT) % 4))
 	case "$ROT" in
 		1|3) ORIENT=landscape ; SCR_W=$PANEL_H ;;
-		*) ROT=${ROT:-0} ; ORIENT=portrait ; SCR_W=$PANEL_W ;;
+		*) ORIENT=portrait ; SCR_W=$PANEL_W ;;
 	esac
 	BTN_EJECT_PORTRAIT='222 1250 820 170'
 	BTN_EJECT_LANDSCAPE='800 790 700 160'
@@ -395,7 +429,7 @@ drive_screen() {
 	eips_button "$EJECT" "Eject"
 }
 
-# Raw touch coordinates ($1 $2) to screen ones, in SX and SY.
+# Raw touch coordinates ($1 $2) to screen ones, in SX and SY (ROT: from upright, layout).
 to_screen() {
 	case "$ROT" in
 		1) SX=$2 ; SY=$((PANEL_W - 1 - $1)) ;;
@@ -438,7 +472,7 @@ wait_button() {
 					DX=-1
 				else
 					[ -n "$PRESSED" ] && in_button "$EJECT" "$DX" "$DY" && in_button "$EJECT" "$X" "$Y" && return 0
-					[ -n "$PRESSED" ] && echo "$(date) wait: touch $DX,$DY -> $X,$Y (raw, rotate $ROT) not on the button" >> "$LOG"
+					[ -n "$PRESSED" ] && echo "$(date) wait: touch $DX,$DY -> $X,$Y (raw, rotation $ROT from upright) not on the button" >> "$LOG"
 					PRESSED=
 				fi
 				;;
@@ -518,6 +552,11 @@ plugged() {
 
 # The cable to the drive (Mass Storage): volumd exports /mnt/us to the computer.
 to_drive() {
+	if pinned ; then
+		echo "$(date) to_drive: $PINNED is mounted, no drive mode" >> "$LOG"
+		echo "USB drive mode isn't possible while $PINNED is mounted" >&2
+		return 1
+	fi
 	# Move SSH to our dropbear while /mnt/us is still here: Jobman's runs from /mnt/us and
 	# gets stuck when the drive goes to the computer (still in netstat, refusing every
 	# connection, deaf to kill); ours from /var/local keeps going, ready for `on`.
@@ -623,6 +662,12 @@ case "$1" in
 			# Nothing to switch while it's out (it froze the Kindle): `watch` makes it a drive at
 			# the next plug.
 			exit 0
+		fi
+		# Without disableMounting (the Voyage's volumd has none), useUsbForNetwork 0 is the drive at
+		# the next plug: not while the userstore can't go.
+		if pinned ; then
+			echo "$(date) off: $PINNED is mounted, USB networking stays" >> "$LOG"
+			exit 1
 		fi
 		sync
 		ifconfig usb0 down 2>> "$LOG"

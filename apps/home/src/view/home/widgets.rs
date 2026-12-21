@@ -1301,6 +1301,8 @@ const BARE_LABEL_HEIGHT: f32 = 96.0;
 const BARE_TILE_TEXT_HEIGHT: f32 = 14.0;
 /// Height of a shelf's label, at 300 DPI.
 const SHELF_LABEL_HEIGHT: f32 = 66.0;
+/// Covers of Classic Home's shelves shorter than this, at 300 DPI: one shelf, not two.
+const SHELF_MIN_COVER: f32 = 200.0;
 /// Between a shelf's books and the next shelf's label, at 300 DPI.
 const SHELF_GAP: f32 = 22.0;
 /// Under a cover on Home: two lines of title and the author, at 300 DPI.
@@ -1469,7 +1471,14 @@ impl LibraryPanel {
             }
             g = next;
         }
-        let (columns, rows, tile_w, cover_h, row_h) = g;
+        let (columns, rows, mut tile_w, mut cover_h, mut row_h) = g;
+        // Not even one row fits (a short screen, the Voyage's on its side): shorter covers,
+        // narrower too, rather than tiles running into the page indicator and what's below.
+        if row_h > height {
+            cover_h = (height - below).max(px(120.0));
+            tile_w = tile_w.min(cover_h * 3 / 4);
+            row_h = cover_h + below;
+        }
         (columns as usize, rows as usize, tile_w, cover_h, row_h)
     }
 
@@ -1542,15 +1551,32 @@ impl LibraryPanel {
     /// Columns, rows, tile width, cover height and row height of the shelves: two rows
     /// under their labels, the covers shorter when they wouldn't fit.
     fn shelf_geometry(&self) -> (usize, usize, i32, i32, i32) {
-        let label_h = self.shelf_label_height();
         let (columns, rows, tile_w, cover_h, _) = self.grid_geometry();
         let below = self.tile_text_height();
-        let room = (self.rect.max.y - self.heading_rect().max.y - 2 * label_h - px(SHELF_GAP) - px(8.0)) / 2;
+        let room = self.shelf_room(if self.single_shelf() { 1 } else { 2 });
         let cover_h = cover_h.min(room - below).max(px(120.0));
         // Covers made shorter are narrower too: the tiles are as wide as they are, the
         // first against the left margin, the last against the right one.
         let tile_w = tile_w.min(cover_h * 3 / 4);
         (columns, rows, tile_w, cover_h, cover_h + below)
+    }
+
+    /// The height of each of `shelves` shelves, its label left out.
+    fn shelf_room(&self, shelves: i32) -> i32 {
+        let label_h = self.shelf_label_height();
+        (self.rect.max.y - self.heading_rect().max.y - shelves * label_h -
+         (shelves - 1) * px(SHELF_GAP) - px(8.0)) / shelves
+    }
+
+    /// Classic Home's panel holds a single shelf, the books added lately, when two would
+    /// make the covers too small to tell apart: under the greeting and the "continue
+    /// reading" card of a short screen (the Voyage's, upright).
+    pub fn single_shelf(&self) -> bool {
+        if !self.bare || self.style != PanelStyle::Home {
+            return false;
+        }
+        let cover_h = self.grid_geometry().3;
+        cover_h.min(self.shelf_room(2) - self.tile_text_height()) < px(SHELF_MIN_COVER)
     }
 
     /// The shelves shown, top to bottom: their label and how many books they hold. Without
@@ -2155,4 +2181,52 @@ impl View for BottomNav {
     fn children(&self) -> &Vec<Box<dyn View>> { &self.children }
     fn children_mut(&mut self) -> &mut Vec<Box<dyn View>> { &mut self.children }
     fn id(&self) -> Id { self.id }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Classic Home's panel under the greeting and the card: from 606 to above the Activity strip.
+    fn classic_panel(width: i32, bottom: i32) -> LibraryPanel {
+        LibraryPanel::for_home(rect![170, 606, width, bottom], Tab::All, false).bare()
+    }
+
+    #[test]
+    fn classic_shelves_on_a_short_screen() {
+        // The Oasis, upright: two shelves.
+        let oasis = classic_panel(1264, 1352);
+        assert!(!oasis.single_shelf());
+        // The Voyage, upright: two shelves would have covers ~130 pixels high; one shelf, the
+        // books added lately, with covers as on the Oasis.
+        let voyage = classic_panel(1072, 1120);
+        assert!(voyage.single_shelf());
+        let (_, _, tile_w, cover_h, _) = voyage.shelf_geometry();
+        assert!(cover_h >= px(SHELF_MIN_COVER), "{}", cover_h);
+        assert!(tile_w * 4 >= cover_h * 3 - 4);
+        // Its slots are under one label, in the panel.
+        let mut voyage = voyage;
+        voyage.set_shelves(Some(0));
+        for (r, _) in voyage.slots() {
+            assert!(r.max.y <= voyage.rect.max.y, "{:?}", r);
+        }
+    }
+
+    #[test]
+    fn library_grid_fits_short_screens() {
+        // The Library screen's books under its header and filters, the Voyage and the Oasis
+        // both ways: no tile runs into the page indicator.
+        for (w, h) in [(1072, 1448), (1448, 1072), (1264, 1680), (1680, 1264)] {
+            let mut panel = LibraryPanel::with_style(rect![0, 322, w, h - 172], Tab::All, PanelStyle::Grid);
+            panel.update(String::new(), String::new(), Tab::All, Vec::new(), Vec::new(), 0, 1,
+                         String::new(), &mut RenderQueue::new());
+            let indicator = panel.indicator_rect();
+            let slots = panel.slots();
+            assert!(!slots.is_empty());
+            for (r, _) in slots {
+                assert!(r.max.y <= indicator.min.y, "{}×{}: {:?} over {:?}", w, h, r, indicator);
+                assert!(r.max.x <= w);
+            }
+        }
+    }
 }

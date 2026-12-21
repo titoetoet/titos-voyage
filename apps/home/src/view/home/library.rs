@@ -393,22 +393,50 @@ impl FilterBar {
         self.rect.center().y
     }
 
-    fn chip_label(&self, i: usize) -> String {
-        format!("{}  {}", FILTERS[i].1, self.counts[i])
+    /// A chip's label: its filter and how many books it keeps; squeezed (see
+    /// [`FilterBar::squeeze`]), the count of the selected filter alone.
+    fn chip_label(&self, i: usize, squeeze: u8) -> String {
+        if squeeze >= 2 && FILTERS[i].0 != self.tab {
+            FILTERS[i].1.to_string()
+        } else {
+            format!("{}  {}", FILTERS[i].1, self.counts[i])
+        }
+    }
+
+    /// How much the bar is squeezed to fit its width (the Voyage's, upright): 0, as it is;
+    /// 1, the sort an icon without its label; 2, also the counts of the filters not selected
+    /// left out.
+    fn squeeze(&self, fonts: &mut Fonts) -> u8 {
+        for squeeze in 0..2 {
+            let room = self.chips_room(fonts, squeeze);
+            let texts: i32 = (0..FILTERS.len()).map(|i| text_width(fonts, &CHIP_SMALL_ACTIVE, &self.chip_label(i, squeeze))).sum();
+            let n = FILTERS.len() as i32;
+            if texts + px(12.0) * (n - 1) + px(24.0) * n <= room {
+                return squeeze;
+            }
+        }
+        2
+    }
+
+    /// The width of the chips, up to the sort.
+    fn chips_room(&self, fonts: &mut Fonts, squeeze: u8) -> i32 {
+        self.sort_rect_at(fonts, squeeze).min.x - px(10.0) - (self.rect.min.x + px(40.0))
     }
 
     /// The chips' style (regular, active), and their rectangles: up to the sort, their
-    /// padding narrower, then their text smaller, when they wouldn't fit.
+    /// padding narrower, then their text smaller, when they wouldn't fit (then the bar
+    /// squeezed).
     fn chips(&self, fonts: &mut Fonts) -> ((&'static Style, &'static Style), Vec<Rectangle>) {
         let h = px(80.0);
         let cy = self.cy();
         let x0 = self.rect.min.x + px(40.0);
-        let room = self.sort_rect(fonts).min.x - px(10.0) - x0;
+        let squeeze = self.squeeze(fonts);
+        let room = self.chips_room(fonts, squeeze);
         let gap = px(12.0);
         let n = FILTERS.len() as i32;
         let mut choice = None;
         for styles in [(&CHIP, &CHIP_ACTIVE), (&CHIP_SMALL, &CHIP_SMALL_ACTIVE)] {
-            let texts: Vec<i32> = (0..FILTERS.len()).map(|i| text_width(fonts, styles.1, &self.chip_label(i))).collect();
+            let texts: Vec<i32> = (0..FILTERS.len()).map(|i| text_width(fonts, styles.1, &self.chip_label(i, squeeze))).collect();
             let pad = (room - texts.iter().sum::<i32>() - gap * (n - 1)) / n;
             choice = Some((styles, texts, pad.clamp(px(24.0), px(60.0))));
             if pad >= px(24.0) {
@@ -430,7 +458,13 @@ impl FilterBar {
     }
 
     fn sort_rect(&self, fonts: &mut Fonts) -> Rectangle {
-        let w = text_width(fonts, &SORT, self.sort) + px(84.0);
+        let squeeze = self.squeeze(fonts);
+        self.sort_rect_at(fonts, squeeze)
+    }
+
+    /// "Recent ▾", or, squeezed, an icon alone.
+    fn sort_rect_at(&self, fonts: &mut Fonts, squeeze: u8) -> Rectangle {
+        let w = if squeeze >= 1 { px(80.0) } else { text_width(fonts, &SORT, self.sort) + px(84.0) };
         let x1 = self.style_rects()[0].min.x - px(16.0);
         let h = px(80.0);
         let cy = self.cy();
@@ -465,6 +499,7 @@ impl View for FilterBar {
     fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, fonts: &mut Fonts) {
         fb.draw_rectangle(&self.rect, WHITE);
         let thin = px(1.5).max(1);
+        let squeeze = self.squeeze(fonts);
         let ((regular, bold), rects) = self.chips(fonts);
         for (i, r) in rects.iter().enumerate() {
             let active = FILTERS[i].0 == self.tab;
@@ -474,16 +509,20 @@ impl View for FilterBar {
                 (WHITE, Some((thin, GRAY08)), BLACK, regular)
             };
             rounded(fb, r, r.height() as i32 / 2, fill, border);
-            let label = self.chip_label(i);
+            let label = self.chip_label(i, squeeze);
             let w = text_width(fonts, style, &label);
             let b = centered_baseline(fonts, style, r);
             draw_text(fb, fonts, style, &label, r.center().x - w / 2, b, None, color);
         }
-        // "Recent ▾".
+        // "Recent ▾", or its icon.
         let sort = self.sort_rect(fonts);
-        let b = centered_baseline(fonts, &SORT, &sort);
-        let w = draw_text(fb, fonts, &SORT, self.sort, sort.min.x + px(8.0), b, None, BLACK);
-        draw_icon(fb, "chevron-down", px(40.0), pt!(sort.min.x + px(8.0) + w + px(28.0), sort.center().y), BLACK);
+        if squeeze >= 1 {
+            draw_icon(fb, "arrow-up-down", px(52.0), sort.center(), BLACK);
+        } else {
+            let b = centered_baseline(fonts, &SORT, &sort);
+            let w = draw_text(fb, fonts, &SORT, self.sort, sort.min.x + px(8.0), b, None, BLACK);
+            draw_icon(fb, "chevron-down", px(40.0), pt!(sort.min.x + px(8.0) + w + px(28.0), sort.center().y), BLACK);
+        }
         // Grid | list, the one shown black.
         draw_style_pill(fb, &self.style_rects(), self.style == PanelStyle::List);
         ui::hline(fb, self.rect.min.x + px(40.0), self.rect.max.x - px(40.0), self.rect.max.y - 1, thin, GRAY13);

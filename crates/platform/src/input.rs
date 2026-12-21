@@ -801,8 +801,10 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
             }
         } else if evt.kind == EV_MSC && evt.code == MSC_RAW {
             if evt.value >= MSC_RAW_GSENSOR_PORTRAIT_DOWN && evt.value <= MSC_RAW_GSENSOR_LANDSCAPE_LEFT {
+                // The index is a canonical rotation (0: upright portrait); the screen turns to
+                // the framebuffer's own (`rotate` 3 for upright on the Voyage).
                 let next_rotation = GYROSCOPE_ROTATIONS.iter().position(|&v| v == evt.value)
-                                                       .map(|i| i as i8);
+                                                       .map(|i| CURRENT_DEVICE.from_canonical(i as i8));
                 if let Some(next_rotation) = next_rotation {
                     ty.send(DeviceEvent::RotateScreen(next_rotation)).ok();
                 }

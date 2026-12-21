@@ -62,6 +62,11 @@ const MAX_NOTES: usize = 2;
 /// The desk clock's bands, from the top: the clock, the calendar and goal, the notes.
 const CLOCK_HEIGHT: f32 = 560.0;
 const MIDDLE_HEIGHT: f32 = 580.0;
+/// The least room the day's goal (its ring, the minutes to go) is drawn in.
+const GOAL_MIN_WIDTH: f32 = 320.0;
+const GOAL_MIN_HEIGHT: f32 = 480.0;
+/// The least room the pinned notes are drawn in.
+const NOTES_MIN_HEIGHT: f32 = 200.0;
 
 pub struct Intermission {
     id: Id,
@@ -575,7 +580,10 @@ impl DeskLayout {
             let clock = rect![rect.min.x, rect.min.y, split, rect.min.y + px(CLOCK_HEIGHT)];
             let notes = rect![rect.min.x + margin, clock.max.y + px(40.0), split - px(48.0), rect.max.y - px(50.0)];
             let right = rect.max.x - margin;
-            let calendar = rect![split + px(64.0), rect.min.y + px(70.0), right, rect.min.y + px(70.0 + MIDDLE_HEIGHT)];
+            // The calendar shorter on a short screen (the Voyage's, 1072 pixels), for the goal
+            // under it to keep its room.
+            let cal_h = px(MIDDLE_HEIGHT).min(h - px(70.0 + 10.0 + 30.0) - px(GOAL_MIN_HEIGHT));
+            let calendar = rect![split + px(64.0), rect.min.y + px(70.0), right, rect.min.y + px(70.0) + cal_h];
             let goal = rect![split + px(64.0), calendar.max.y + px(10.0), right, rect.max.y - px(30.0)];
             DeskLayout {
                 clock, calendar, goal, notes,
@@ -585,8 +593,13 @@ impl DeskLayout {
         } else {
             let clock = rect![rect.min.x, rect.min.y, rect.max.x, rect.min.y + px(CLOCK_HEIGHT)];
             let top = clock.max.y + px(10.0);
-            let middle = rect![rect.min.x + margin, top + px(50.0), rect.max.x - margin, top + px(50.0 + MIDDLE_HEIGHT)];
-            let cal_w = px(640.0).min((middle.max.x - middle.min.x) * 6 / 10);
+            // The calendar and the goal shorter on a short screen (the Voyage's, 1448 pixels),
+            // for the notes under them to keep their room.
+            let middle_h = px(MIDDLE_HEIGHT).min(rect.max.y - top - px(50.0 + 20.0 + 40.0 + 50.0) - px(NOTES_MIN_HEIGHT));
+            let middle = rect![rect.min.x + margin, top + px(50.0), rect.max.x - margin, top + px(50.0) + middle_h];
+            // The goal beside the calendar keeps its room on a narrow screen (the Voyage's).
+            let middle_w = middle.max.x - middle.min.x;
+            let cal_w = px(640.0).min(middle_w * 6 / 10).min(middle_w - px(40.0) - px(GOAL_MIN_WIDTH));
             let calendar = rect![middle.min.x, middle.min.y, middle.min.x + cal_w, middle.max.y];
             let goal = rect![calendar.max.x + px(40.0), middle.min.y, middle.max.x, middle.max.y];
             let notes_top = middle.max.y + px(20.0);
@@ -624,10 +637,10 @@ fn render_desk(fb: &mut dyn Framebuffer, fonts: &mut Fonts, rect: &Rectangle, de
     if fits(&layout.calendar, px(350.0), px(400.0)) {
         render_calendar(fb, fonts, &layout.calendar, desk);
     }
-    if fits(&layout.goal, px(320.0), px(480.0)) {
+    if fits(&layout.goal, px(GOAL_MIN_WIDTH), px(GOAL_MIN_HEIGHT)) {
         render_goal(fb, fonts, &layout.goal, desk);
     }
-    if fits(&layout.notes, px(300.0), px(200.0)) {
+    if fits(&layout.notes, px(300.0), px(NOTES_MIN_HEIGHT)) {
         render_notes(fb, fonts, &layout.notes, desk);
     }
 }
@@ -790,7 +803,8 @@ mod tests {
 
     #[test]
     fn desk_layout_fits_both_orientations() {
-        for screen in [rect![0, 0, 1264, 1680], rect![0, 0, 1680, 1264]] {
+        // The Oasis' screen and the Voyage's, both ways.
+        for screen in [rect![0, 0, 1264, 1680], rect![0, 0, 1680, 1264], rect![0, 0, 1072, 1448], rect![0, 0, 1448, 1072]] {
             let l = DeskLayout::new(&screen);
             for r in [l.clock, l.calendar, l.goal, l.notes] {
                 assert!(r.min.x >= screen.min.x && r.max.x <= screen.max.x, "{:?} in {:?}", r, screen);
@@ -798,7 +812,7 @@ mod tests {
             }
             assert!(fits(&l.clock, px(200.0), px(200.0)));
             assert!(fits(&l.calendar, px(350.0), px(400.0)));
-            assert!(fits(&l.goal, px(320.0), px(480.0)));
+            assert!(fits(&l.goal, px(GOAL_MIN_WIDTH), px(GOAL_MIN_HEIGHT)), "{:?} in {:?}", l.goal, screen);
             assert!(fits(&l.notes, px(300.0), px(200.0)));
         }
         // Too small: inverted parts are left out, not drawn.

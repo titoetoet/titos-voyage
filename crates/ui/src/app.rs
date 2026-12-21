@@ -23,6 +23,7 @@ use anyhow::{Context as ResultExt, Error};
 use crate::battery::{Battery, FakeBattery, KindleBattery};
 use crate::color::{BLACK, GRAY07, WHITE};
 use crate::context::Context;
+use crate::device::{Device, CURRENT_DEVICE};
 use crate::font::Fonts;
 use crate::framebuffer::{Framebuffer, KindleFramebuffer, UpdateMode};
 use crate::frontlight::{Frontlight, LightLevels};
@@ -51,21 +52,28 @@ const INPUTS_CACHE: &str = "inputs.cache";
 /// Whether the apps' screen follows the device turned upside down (and back), as Titos'
 /// `rotation-lock` says: not locked, or locked to portrait.
 pub fn auto_rotation() -> bool {
-    rotation_allowed(rotation_lock().as_deref(), 2, false)
+    rotation_allowed(rotation_lock().as_deref(), CURRENT_DEVICE.from_canonical(2), false)
 }
 
 fn rotation_lock() -> Option<String> {
     widgets::titos_setting(&["reading", "rotation-lock"]).and_then(|v| v.as_str().map(str::to_string))
 }
 
-/// Whether the screen turns to rotation `n` (0 to 3, odd: landscape) with Titos'
+/// Whether the screen turns to rotation `n` (the framebuffer's, 0 to 3) with Titos'
 /// `rotation-lock`. Apps are portrait (upright or upside down) unless they turn to
 /// landscape too (`landscape`: their `View::might_rotate`), and then only when the
 /// rotation isn't locked.
 fn rotation_allowed(lock: Option<&str>, n: i8, landscape: bool) -> bool {
+    rotation_allowed_on(&CURRENT_DEVICE, lock, n, landscape)
+}
+
+// Portrait or landscape by the device's canonical rotation (0: upright portrait), not the
+// framebuffer's value: the Voyage is upright at `rotate` 3.
+fn rotation_allowed_on(device: &Device, lock: Option<&str>, n: i8, landscape: bool) -> bool {
+    let portrait = !device.should_swap_axes(n);
     match lock {
-        None => n % 2 == 0 || landscape,
-        Some("portrait") => n % 2 == 0,
+        None => portrait || landscape,
+        Some("portrait") => portrait,
         _ => false,
     }
 }
@@ -89,10 +97,19 @@ pub fn turn<A: App>(app: &mut A, n: i8, hub: &Hub, rq: &mut RenderQueue, context
     Ok(())
 }
 
-/// The rotation an app starts in: Titos' (it leaves the framebuffer as it was), if that's
-/// upside down; landscape (a book read sideways) gives upright portrait.
+/// The rotation an app starts in (the framebuffer's): Titos' (it leaves the framebuffer as it
+/// was), if that's upside down; landscape (a book read sideways) gives upright portrait.
 pub fn start_rotation(current: i8) -> i8 {
-    if current == 2 { 2 } else { 0 }
+    start_rotation_on(&CURRENT_DEVICE, current)
+}
+
+fn start_rotation_on(device: &Device, current: i8) -> i8 {
+    if device.to_canonical(current) == 2 { current } else { device.from_canonical(0) }
+}
+
+/// The upright portrait rotation of the framebuffer (`rotate` 3 on the Voyage, 0 elsewhere).
+pub fn upright_rotation() -> i8 {
+    CURRENT_DEVICE.from_canonical(0)
 }
 
 /// What happens when `/mnt/us` goes to the PC (USB drive mode).
@@ -409,8 +426,8 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
 
     wait_for_all(&mut updating, &mut context);
     // What starts next (Titos, the Amazon UI) finds the screen in portrait.
-    if context.display.rotation % 2 == 1 {
-        context.fb.set_rotation(0).map_err(|e| eprintln!("Can't turn the screen back: {:#}.", e)).ok();
+    if CURRENT_DEVICE.should_swap_axes(context.display.rotation) {
+        context.fb.set_rotation(upright_rotation()).map_err(|e| eprintln!("Can't turn the screen back: {:#}.", e)).ok();
     }
     // The lipc-wait-event listeners would outlive the app (they ignore SIGTERM).
     kindle::stop_system_events();
@@ -426,7 +443,6 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
     use sdl2::event::Event as SdlEvent;
     use sdl2::keyboard::{Keycode, Mod};
     use sdl2::render::BlendMode;
-    use crate::device::CURRENT_DEVICE;
     use crate::emulator::{self, button_event, key_event, ScriptCommand, SdlFramebuffer};
     use crate::geom::LinearDir;
     use crate::input::ButtonCode;
@@ -547,24 +563,43 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
 mod tests {
     use super::*;
 
+    // Canonical rotations (0: upright portrait), written to each device's framebuffer values.
+    fn devices() -> [Device; 2] {
+        [Device::kindle_oasis_3(), Device::kindle_voyage()]
+    }
+
     #[test]
     fn rotation_lock() {
-        assert!(rotation_allowed(None, 2, false));
-        assert!(rotation_allowed(Some("portrait"), 2, true));
-        assert!(!rotation_allowed(Some("current"), 2, false));
-        assert!(!rotation_allowed(Some("landscape"), 2, false));
-        // Landscape: only the apps that turn to it, unlocked.
-        assert!(!rotation_allowed(None, 1, false));
-        assert!(rotation_allowed(None, 3, true));
-        assert!(!rotation_allowed(Some("portrait"), 1, true));
-        assert!(!rotation_allowed(Some("landscape"), 1, true));
+        for d in devices() {
+            let allowed = |lock, n, landscape| rotation_allowed_on(&d, lock, d.from_canonical(n), landscape);
+            assert!(allowed(None, 0, false));
+            assert!(allowed(None, 2, false));
+            assert!(allowed(Some("portrait"), 2, true));
+            assert!(!allowed(Some("current"), 2, false));
+            assert!(!allowed(Some("landscape"), 2, false));
+            // Landscape: only the apps that turn to it, unlocked.
+            assert!(!allowed(None, 1, false));
+            assert!(allowed(None, 3, true));
+            assert!(!allowed(Some("portrait"), 1, true));
+            assert!(!allowed(Some("landscape"), 1, true));
+        }
+        // The Voyage's upright portrait is `rotate` 3, its `rotate` 0 landscape.
+        let kv = Device::kindle_voyage();
+        assert!(rotation_allowed_on(&kv, None, 3, false));
+        assert!(!rotation_allowed_on(&kv, None, 0, false));
     }
 
     #[test]
     fn starts_portrait() {
-        assert_eq!(start_rotation(0), 0);
-        assert_eq!(start_rotation(2), 2);
-        assert_eq!(start_rotation(1), 0);
-        assert_eq!(start_rotation(3), 0);
+        for d in devices() {
+            let start = |n| d.to_canonical(start_rotation_on(&d, d.from_canonical(n)));
+            assert_eq!(start(0), 0);
+            assert_eq!(start(2), 2);
+            assert_eq!(start(1), 0);
+            assert_eq!(start(3), 0);
+        }
+        let kv = Device::kindle_voyage();
+        assert_eq!((0..4).map(|n| start_rotation_on(&kv, n)).collect::<Vec<_>>(), [3, 1, 3, 3]);
+        assert_eq!((0..4).map(|n| start_rotation_on(&Device::kindle_oasis_3(), n)).collect::<Vec<_>>(), [0, 0, 2, 0]);
     }
 }

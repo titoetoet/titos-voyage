@@ -277,7 +277,10 @@ impl Device {
     // The kernel doesn't remap the page turn buttons when the device is rotated (same as KOReader):
     // the Oasis' (forward on top) are swapped upside down and counter clockwise, the Voyage's
     // (back on top: Input's default rotation_map) upside down and clockwise.
+    // `rotation` is the framebuffer's (device dependent, as `rotate` in sysfs says it); the tables
+    // below are in canonical rotations (0: upright portrait).
     pub fn should_invert_buttons(&self, rotation: i8) -> bool {
+        let rotation = self.to_canonical(rotation);
         if self.model == Model::KindleVoyage {
             rotation == 1 || rotation == 2
         } else {
@@ -293,8 +296,10 @@ impl Device {
         }
     }
 
-    // The touch panel reports coordinates in the native (portrait) framebuffer space.
+    // The touch panel reports coordinates in the upright portrait framebuffer space: rotation 0 on
+    // the Oasis and the Paperwhite 12, `rotate` 3 on the Voyage (`startup_rotation`).
     pub fn should_mirror_axes(&self, rotation: i8) -> (bool, bool) {
+        let rotation = self.to_canonical(rotation);
         let (mxy, dir) = self.mirroring_scheme();
         let mx = (4 + (mxy + dir)) % 4;
         let my = (4 + (mxy - dir)) % 4;
@@ -309,12 +314,16 @@ impl Device {
     }
 
     pub fn should_swap_axes(&self, rotation: i8) -> bool {
-        rotation % 2 == 1
+        self.to_canonical(rotation) % 2 == 1
     }
 
-    // The framebuffer is natively portrait (FB_ROTATE_UR).
+    // The framebuffer's `rotate` when the Kindle is held upright, in portrait. The Oasis and the
+    // Paperwhite 12: 0 (FB_ROTATE_UR). The Voyage: 3, its panel being landscape (checked on a
+    // Voyage, FW 5.13.6, 2026-12-21: `rotate` 3, 1072×1448, and the touch panel's coordinates are
+    // that portrait's, 0–1071 × 0–1447; read as rotation 3 of an Oasis they came out swapped and
+    // mirrored, x < 0 for most taps).
     pub fn startup_rotation(&self) -> i8 {
-        0
+        if self.model == Model::KindleVoyage { 3 } else { 0 }
     }
 
     // Return a device independent rotation value given
@@ -351,13 +360,24 @@ mod tests {
         assert_eq!(koa3.should_mirror_axes(1), (false, true));
         assert_eq!(koa3.should_mirror_axes(2), (true, true));
         assert_eq!(koa3.should_mirror_axes(3), (true, false));
-        // Same portrait framebuffer and touch space on the KOA2 and the Paperwhite (checked on both),
-        // assumed on the Voyage (to check on one: docs/kv/PORT.md).
-        for other in [Device::kindle_oasis_2(), Device::kindle_paperwhite_12(), Device::kindle_voyage()] {
+        // Same portrait framebuffer and touch space on the KOA2 and the Paperwhite (checked on both).
+        for other in [Device::kindle_oasis_2(), Device::kindle_paperwhite_12()] {
             for n in 0..4 {
                 assert_eq!(other.should_mirror_axes(n), koa3.should_mirror_axes(n));
             }
         }
+        // The Voyage: upright is `rotate` 3, everything else follows from there.
+        let kv = Device::kindle_voyage();
+        for n in 0..4 {
+            assert_eq!(kv.from_canonical(kv.to_canonical(n)), n);
+            let k = kv.from_canonical(koa3.to_canonical(n));
+            assert_eq!(kv.should_mirror_axes(k), koa3.should_mirror_axes(n));
+            assert_eq!(kv.should_swap_axes(k), koa3.should_swap_axes(n));
+        }
+        assert_eq!(kv.to_canonical(3), 0);
+        assert_eq!(kv.orientation(3), Orientation::Portrait);
+        assert!(!kv.should_swap_axes(3));
+        assert_eq!(kv.should_mirror_axes(3), (false, false));
     }
 
     #[test]
@@ -388,7 +408,9 @@ mod tests {
         assert!(kv.has_page_turn_buttons() && kv.has_lightsensor());
         assert!(!kv.has_hw_dithering() && koa3.has_hw_dithering() && Device::kindle_paperwhite_12().has_hw_dithering());
         assert_eq!((kv.page_forward_key(), koa3.page_forward_key()), (109, 104));
-        assert_eq!((0..4).map(|r| kv.should_invert_buttons(r)).collect::<Vec<_>>(), [false, true, true, false]);
+        // By the framebuffer's rotation: upright (3) and its opposite (1) as KOReader's portrait and
+        // inverted portrait.
+        assert_eq!((0..4).map(|r| kv.should_invert_buttons(kv.from_canonical(r))).collect::<Vec<_>>(), [false, true, true, false]);
         assert_eq!((0..4).map(|r| koa3.should_invert_buttons(r)).collect::<Vec<_>>(), [false, false, true, true]);
         assert_eq!(kv.dims, (1072, 1448));
         assert_eq!(model_from_name("KV"), Some(Model::KindleVoyage));

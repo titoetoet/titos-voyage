@@ -189,7 +189,8 @@ impl View for ActivityStrip {
     }
 
     fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, fonts: &mut Fonts) {
-        // The picture behind the layout shows through, a little lighter and grayer.
+        // The picture behind the layout around its rounded corners only: through the strip,
+        // its drawings (the Titos picture's moon) came out as a stray circle among the bars.
         super::backdrop::fill(fb, &self.rect);
         let r = self.rect;
         blend_rounded(fb, &r, px(18.0), GRAY14, STRIP_ALPHA);
@@ -202,7 +203,9 @@ impl View for ActivityStrip {
         let (bar_w, gap, bar_h) = (px(16.0), px(9.0), px(56.0));
         let max = self.days.iter().copied().fold(60.0, f64::max);
         let bottom = cy + bar_h / 2;
-        for (i, &secs) in self.days.iter().enumerate() {
+        // A week without reading: no bars, rather than a row of dashes ("0m · 7 days" says it).
+        let read = self.days.iter().any(|&secs| secs >= 30.0);
+        for (i, &secs) in self.days.iter().enumerate().filter(|_| read) {
             let x = bars_x + i as i32 * (bar_w + gap);
             if secs < 30.0 {
                 fb.draw_rectangle(&rect![x, bottom - px(3.0).max(2), x + bar_w, bottom], GRAY08);
@@ -230,8 +233,8 @@ impl View for ActivityStrip {
     fn id(&self) -> Id { self.id }
 }
 
-/// How much of the strip's gray covers the picture behind it.
-const STRIP_ALPHA: f32 = 0.75;
+/// How much of the strip's gray covers the picture behind it: all of it.
+const STRIP_ALPHA: f32 = 1.0;
 
 /// A rounded rectangle of `color` laid over what's drawn, at `alpha`.
 fn blend_rounded(fb: &mut dyn Framebuffer, rect: &Rectangle, radius: i32, color: crate::color::Color, alpha: f32) {

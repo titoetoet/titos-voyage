@@ -337,19 +337,56 @@ pub fn place<'a>(layout: &'a Layout, area: Rectangle, m: &Metrics, shown: &dyn F
     let mut y = area.min.y + px(layout.top);
     // The rows that fit, with their heights: the fixed ones first, then the rest shared.
     let gap_of = |row: &Row| px(row.gap.unwrap_or(layout.gap));
-    let fixed: i32 = layout.rows.iter().map(|r| match r.height {
-        Height::Px(h) => px(h) + gap_of(r),
-        Height::Word(_) => gap_of(r),
-    }).sum();
     let rests = layout.rows.iter().filter(|r| matches!(r.height, Height::Word(_))).count().max(1) as i32;
     // The last row's gap isn't room taken.
     let last_gap = layout.rows.last().map_or(0, gap_of);
-    let share = ((bottom - y) - (fixed - last_gap)).max(0) / rests;
-    for row in &layout.rows {
-        let want = match row.height {
-            Height::Px(h) => px(h),
+    let gaps = layout.rows.iter().map(gap_of).sum::<i32>() - last_gap;
+    let avail = bottom - y;
+    // The heights of the rows, the fixed ones `scale` times theirs.
+    let wants = |scale: f32| -> Vec<i32> {
+        let fixed_h = |h: f32| (px(h) as f32 * scale) as i32;
+        let fixed: i32 = layout.rows.iter().map(|r| match r.height {
+            Height::Px(h) => fixed_h(h),
+            Height::Word(_) => 0,
+        }).sum();
+        let share = (avail - gaps - fixed).max(0) / rests;
+        layout.rows.iter().map(|r| match r.height {
+            Height::Px(h) => fixed_h(h),
             Height::Word(_) => share,
-        };
+        }).collect()
+    };
+    let mut wanted = wants(1.0);
+    // The heights are the Oasis'. On a shorter screen (the Voyage's on its side), a fixed row
+    // cut to less than CRUSHED of its height, or a `rest` row that has to be there (no
+    // `min-height`) left with less than REST_MIN: the fixed rows all shorter, by as much,
+    // rather than the last ones crushed.
+    const CRUSHED: f32 = 0.8;
+    const REST_MIN: f32 = 300.0;
+    let required = |r: &Row| matches!(r.height, Height::Word(_)) && r.min_height <= 0.0;
+    let crushed = {
+        let mut used = 0;
+        let mut crushed = false;
+        for (row, &want) in layout.rows.iter().zip(&wanted) {
+            let h = want.min(avail - used);
+            crushed |= match row.height {
+                Height::Px(_) => (h as f32) < want as f32 * CRUSHED,
+                Height::Word(_) => required(row) && h < px(REST_MIN),
+            };
+            if h <= 0 || h < px(row.min_height) {
+                continue;
+            }
+            used += h + gap_of(row);
+        }
+        crushed
+    };
+    if crushed {
+        let fixed: i32 = layout.rows.iter().filter_map(|r| match r.height { Height::Px(h) => Some(px(h)), _ => None }).sum();
+        let floor = layout.rows.iter().filter(|r| required(r)).count() as i32 * px(REST_MIN);
+        if fixed > 0 {
+            wanted = wants(((avail - gaps - floor) as f32 / fixed as f32).clamp(0.0, 1.0));
+        }
+    }
+    for (row, &want) in layout.rows.iter().zip(&wanted) {
         let h = want.min(bottom - y);
         if h <= 0 || h < px(row.min_height) {
             continue;
@@ -503,6 +540,38 @@ mod tests {
         let card = placed.iter().find(|p| p.block.kind == BlockKind::Card).unwrap();
         assert!(card.dividers.is_empty());
         assert!(placed.iter().all(|p| p.block.kind != BlockKind::Suggestions));
+    }
+
+    /// Home's area (between the status bar, 72, and the bottom bar, 172) on a screen.
+    fn home_area(w: i32, h: i32) -> Rectangle {
+        rect![0, 72, w, h - 172]
+    }
+
+    #[test]
+    fn short_screens_shrink_the_rows() {
+        let height_of = |placed: &[Placed], kind| placed.iter().find(|p| p.block.kind == kind).map(|p| p.rect.height() as i32);
+        // The Oasis, both ways: the file's heights, as before.
+        for area in [home_area(1264, 1680), home_area(1680, 1264)] {
+            let l = load_from(Path::new("/"), "dashboard").unwrap();
+            assert_eq!(height_of(&place(&l, area, &metrics(), &|_| true), BlockKind::Reading), Some(380));
+            let l = load_from(Path::new("/"), "wibu").unwrap();
+            assert_eq!(height_of(&place(&l, area, &metrics(), &|_| true), BlockKind::Reading), Some(310));
+        }
+        // The Voyage on its side (1448×1072): every row shorter, the library card still a card
+        // of covers (it was cut to ~220 pixels, the Wibu's to ~120), all of it in the area.
+        for id in ["dashboard", "wibu"] {
+            let l = load_from(Path::new("/"), id).unwrap();
+            for area in [home_area(1072, 1448), home_area(1448, 1072)] {
+                let placed = place(&l, area, &metrics(), &|_| true);
+                let library = height_of(&placed, BlockKind::Library).unwrap();
+                assert!(library >= 220, "{} in {:?}: the library gets {}", id, area, library);
+                for p in &placed {
+                    assert!(p.rect.min.y >= area.min.y && p.rect.max.y <= area.max.y, "{:?} out of {:?}", p.rect, area);
+                }
+            }
+            let side = place(&l, home_area(1448, 1072), &metrics(), &|_| true);
+            assert!(height_of(&side, BlockKind::Reading).unwrap() < if id == "wibu" { 310 } else { 380 });
+        }
     }
 
     #[test]

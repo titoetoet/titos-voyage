@@ -432,17 +432,24 @@ mod tests {
 
     #[test]
     fn zoom_stays_in_memory() {
-        // A picture filling the 1264×1680 screen.
+        // A picture filling the Oasis' 1264×1680 screen.
         let full = 1264.0 * 1680.0;
         assert_eq!(zoom_limit(full, 1.0), 1);
         assert_eq!(zoom_limit(full, 2.0), 1);
         assert_eq!(zoom_limit(full, 6.0), 0);
         // A narrow one (a tenth of the screen) may go to ×4.
         assert_eq!(zoom_limit(full / 10.0, 2.0), 2);
-        for z in 0..ZOOMS.len() {
-            for bpp in [1.0, 2.0, 5.0, 6.0] {
-                if zoom_limit(full, bpp) == z && z > 0 {
-                    assert!(full * ZOOMS[z] * ZOOMS[z] * bpp <= MAX_BYTES);
+        // The Voyage's 1072×1448: smaller, never less zoom than on the Oasis.
+        let voyage = 1072.0 * 1448.0;
+        for bpp in [1.0, 2.0, 5.0, 6.0] {
+            assert!(zoom_limit(voyage, bpp) >= zoom_limit(full, bpp));
+        }
+        for full in [full, voyage] {
+            for z in 0..ZOOMS.len() {
+                for bpp in [1.0, 2.0, 5.0, 6.0] {
+                    if zoom_limit(full, bpp) == z && z > 0 {
+                        assert!(full * ZOOMS[z] * ZOOMS[z] * bpp <= MAX_BYTES);
+                    }
                 }
             }
         }

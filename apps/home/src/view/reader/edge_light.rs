@@ -283,12 +283,15 @@ mod tests {
 
     #[test]
     fn strips_are_narrow() {
-        let page = rect![0, 0, 1264, 1680];
-        assert_eq!(EdgeLight::strip_at(page, pt!(50, 800)), Some(Kind::Brightness));
-        assert_eq!(EdgeLight::strip_at(page, pt!(120, 800)), None);
-        assert_eq!(EdgeLight::strip_at(page, pt!(632, 800)), None);
-        // The corners are the corner gestures'.
-        assert_eq!(EdgeLight::strip_at(page, pt!(50, 1600)), None);
-        assert_eq!(EdgeLight::strip_at(page, pt!(50, 100)), None);
+        // The Oasis' and the Voyage's pages, upright and on their side.
+        for (w, h) in [(1264, 1680), (1680, 1264), (1072, 1448), (1448, 1072)] {
+            let page = rect![0, 0, w, h];
+            assert_eq!(EdgeLight::strip_at(page, pt!(40, h / 2)), Some(Kind::Brightness), "{}×{}", w, h);
+            assert_eq!(EdgeLight::strip_at(page, pt!(w / 10, h / 2)), None, "{}×{}", w, h);
+            assert_eq!(EdgeLight::strip_at(page, pt!(w / 2, h / 2)), None);
+            // The corners are the corner gestures'.
+            assert_eq!(EdgeLight::strip_at(page, pt!(40, h - 80)), None);
+            assert_eq!(EdgeLight::strip_at(page, pt!(40, 100)), None);
+        }
     }
 }

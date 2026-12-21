@@ -154,6 +154,8 @@ pub struct LauncherPanel {
     pub kind: LauncherKind,
     tiles: Vec<Tile>,
     columns: usize,
+    /// The height of a row of tiles: `ROW`, less when the rows wouldn't fit otherwise.
+    row_h: i32,
 }
 
 // Geometry, in pixels at 300 DPI.
@@ -162,10 +164,16 @@ const HEADER: f32 = 116.0;
 const BOX: f32 = 128.0;
 const ROW: f32 = 228.0;
 const SHADOW: f32 = 8.0;
+/// A tile no narrower than this, at 300 DPI, when the panel takes more columns to fit.
+const MIN_TILE_WIDTH: f32 = 200.0;
+/// A row no lower than this, at 300 DPI: the box and its label.
+const MIN_ROW: f32 = 196.0;
 
 impl LauncherPanel {
     /// The panel, its bottom edge on `bottom`, across `bounds` (as wide as the bottom bar's
-    /// area, the same margin on both sides). Tools, a folder of Applications, opens in its
+    /// area, the same margin on both sides), its top edge no higher than `bounds`' (under the
+    /// status bar): on a short screen (the Voyage on its side, 1072 pixels) more columns, then
+    /// lower rows. Tools, a folder of Applications, opens in its
     /// place: the same card, as big, its tiles where Applications' are.
     pub fn new(kind: LauncherKind, bounds: Rectangle, bottom: i32, _context: &mut Context) -> LauncherPanel {
         let tiles = match kind {
@@ -183,10 +191,27 @@ impl LauncherPanel {
                 (columns, rows.max(tiles.len().div_ceil(columns)))
             },
         };
-        let height = px(PAD) + px(HEADER) + rows as i32 * px(ROW) + px(PAD) / 2 + px(SHADOW);
+        let (mut columns, mut rows) = (columns, rows);
+        let room = bottom - bounds.min.y;
+        let chrome = px(PAD) + px(HEADER) + px(PAD) / 2 + px(SHADOW);
+        let inner_w = bounds.width() as i32 - 2 * px(PAD);
+        let count = match kind {
+            LauncherKind::Apps => tiles.len(),
+            LauncherKind::Tools => apps().len().max(tiles.len()),
+        };
+        while chrome + rows as i32 * px(ROW) > room && columns < count &&
+              inner_w / (columns as i32 + 1) >= px(MIN_TILE_WIDTH) {
+            columns += 1;
+            rows = match kind {
+                LauncherKind::Apps => tiles.len().div_ceil(columns),
+                LauncherKind::Tools => apps().len().div_ceil(columns).max(tiles.len().div_ceil(columns)),
+            }.max(1);
+        }
+        let row_h = px(ROW).min(((room - chrome) / rows as i32).max(px(MIN_ROW)));
+        let height = chrome + rows as i32 * row_h;
         // The card from edge to edge of `bounds`, its shadow out past the right one.
         let rect = rect![bounds.min.x, bottom - height, bounds.max.x + px(SHADOW), bottom];
-        LauncherPanel { id: ID_FEEDER.next(), rect, children: Vec::new(), kind, tiles, columns }
+        LauncherPanel { id: ID_FEEDER.next(), rect, children: Vec::new(), kind, tiles, columns, row_h }
     }
 
     fn title(&self) -> &'static str {
@@ -239,8 +264,8 @@ impl LauncherPanel {
         let w = inner.width() as i32 / self.columns as i32;
         let (row, col) = (index / self.columns, index % self.columns);
         let x = inner.min.x + col as i32 * w;
-        let y = inner.min.y + px(HEADER) + row as i32 * px(ROW);
-        rect![x, y, x + w, y + px(ROW)]
+        let y = inner.min.y + px(HEADER) + row as i32 * self.row_h;
+        rect![x, y, x + w, y + self.row_h]
     }
 
     fn tap(&mut self, pt: Point, bus: &mut Bus) {

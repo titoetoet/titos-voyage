@@ -544,6 +544,9 @@ impl NotesApp {
                     col = 0;
                 }
                 let (x, y) = (self.rect.min.x + margin + col as i32 * (cw + gap), cols[col]);
+                // Alone and still too high (landscape with the keyboard up, on the Voyage's 1072
+                // px): a shorter card, showing the lines that fit, rather than one under the keyboard.
+                let h = if y + h > bottom { (bottom - y).max(px(CARD_MIN_H)) } else { h };
                 pages.last_mut().unwrap().push(Item::Card(i, rect![x, y, x + cw, y + h]));
                 cols[col] = y + h + gap;
             }

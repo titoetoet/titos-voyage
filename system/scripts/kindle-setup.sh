@@ -6,7 +6,8 @@
 #   sh scripts/kindle-setup.sh /var/local/titos
 #
 # - /mnt/us/custom: custom-mode.sh (stops and starts the Amazon UI), kaf-holder.lua, the
-#   progress screen (progress.sh, progress/), titos-autostart.sh (what autostart.sh calls at boot)
+#   progress screen (progress.sh, progress/, kindle-model.sh), titos-autostart.sh (what autostart.sh
+#   calls at boot)
 # - /mnt/us/Applications/Titos/titos.sh and its local kpm package: ;kpm launch titos, if kpm is there
 # - /mnt/us/documents/Titos.sh: "Titos" in the Library, the way back from the Amazon UI, once
 #   (deleted, it stays deleted), and not when there's one already (the install page's)
@@ -32,6 +33,8 @@ done
 for f in "$KIT"/progress/*; do
 	[ -f "$f" ] && { put "$f" "$CUSTOM/progress/${f##*/}" || ok=1; }
 done
+# Which Kindle this is, for progress.sh (the Voyage's screens and its upright `rotate`).
+[ -f "$APP/scripts/kindle-model.sh" ] && { put "$APP/scripts/kindle-model.sh" "$CUSTOM/kindle-model.sh" || ok=1; }
 
 # ;kpm launch titos, from the Amazon UI's search bar (system/kpm-app.sh).
 # Not when Titos came from its KPM package (;kpm install titos): that package launches it already,

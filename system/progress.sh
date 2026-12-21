@@ -8,7 +8,7 @@
 #   sh progress.sh stage LO HI GIÂY [handover] [tên] một giai đoạn: thanh đi từ LO tới gần HI % trong
 #                                                    khoảng GIÂY giây (có [tên] thì dùng thời gian
 #                                                    đo được ở những lần trước)
-#   sh progress.sh end [refresh]                     100 %, dừng; refresh: bắt X vẽ lại (xrefresh)
+#   sh progress.sh end [refresh]                     100 %, dừng; refresh: bắt UI Amazon vẽ lại
 #   sh progress.sh active                            exit 0 khi đang hiện
 #
 # Không có mốc nào trong lúc framework khởi động (cvm chạy ~36 giây không đổi job nào), nên phần
@@ -19,8 +19,9 @@
 # "handover": giai đoạn cuối, khi UI tiếp theo sẽ tự vẽ cả màn hình (Home của Amazon, Titos). Tiến
 # trình nền đọc lại hai điểm của màn hình trong fb0; một điểm bị vẽ đè là nó dừng, không vẽ đè
 # lại lên Home/Titos. Ngoài handover thì bị vẽ đè là vẽ lại (awesome tô trắng Root khi chạy tiếp…).
-# eips vẽ thẳng vào fb0, X không biết: `end refresh` gọi xrefresh để UI Amazon vẽ lại phần bị che.
-# Chỉ gọi xrefresh khi UI Amazon đang chạy: trong custom mode X sẽ tô Root đè lên Titos.
+# eips vẽ thẳng vào fb0, X không biết: `end refresh` bắt UI Amazon vẽ lại phần bị che (redraw:
+# xrefresh, Voyage không có thì chép lại ảnh đã chụp). Chỉ khi UI Amazon đang chạy: trong custom
+# mode X sẽ tô Root đè lên Titos.
 
 BASE=${CUSTOM_BASE:-/mnt/us/custom}
 STATE=${CUSTOM_STATE:-/var/run/custom-mode}
@@ -28,8 +29,11 @@ DIR=$(dirname "$0")/progress
 PID=$STATE/progress.pid
 STAGE=$STATE/progress.stage        # lo hi giây handover bắt_đầu tên
 HANDED=$STATE/progress.handover    # có file này: UI tiếp theo đã vẽ đè, không cần xrefresh
+UNDER=$STATE/progress.under        # fb0 dưới màn hình tiến trình (save_under)
+UNDER_INFO=$STATE/progress.under.info  # rotate stride rộng cao của ảnh đó
 TIMES=$BASE/progress.times         # tên giây – thời gian đo được, trung bình trượt
-FB=/sys/class/graphics/fb0
+FB=${PROGRESS_FB:-/sys/class/graphics/fb0}
+FBDEV=${PROGRESS_FBDEV:-/dev/fb0}
 # Tiến trình nền tự thoát sau chừng này giây dù không ai gọi end.
 TIMEOUT=240
 
@@ -71,17 +75,39 @@ write_stage() { # lo hi giây handover tên
 
 # ---------------------------------------------------------------- vẽ (tiến trình nền)
 
+# Máy nào: fb0 `rotate` lúc cầm dọc (UPRIGHT) và bộ màn hình (PANEL). Oasis, Paperwhite 12:
+# dọc là 0, màn hình 1264×1680. Voyage: panel nằm ngang, dọc là `rotate` 3 (đo FW 5.13.6,
+# 2026-12-21; crates/graphics/src/device.rs, startup_rotation), màn hình 1072×1448 (kv-…, KV_…).
+# kindle-model.sh: cạnh script này (kindle-setup.sh chép vào), không có thì của Titos.
+model() {
+    UPRIGHT=0; PANEL=; PW=1264; PH=1680
+    m=${TITOS_MODEL:-}
+    if [ -z "$m" ]; then
+        for f in "$(dirname "$0")/kindle-model.sh" /var/local/titos/scripts/kindle-model.sh; do
+            [ -f "$f" ] || continue
+            # shellcheck disable=SC1090
+            . "$f" && m=$(kindle_model "${TITOS_USID:-/proc/usid}")
+            break
+        done
+    fi
+    case "$m" in
+        kv|voyage|kindlevoyage) UPRIGHT=3; PANEL=kv; PW=1072; PH=1448 ;;
+    esac
+}
+
 # shellcheck disable=SC2120  # $1… come from the set -- below
 layout() {
     ROT=$(cat "$FB/rotate" 2>/dev/null)
-    case "$ROT" in
+    # Hướng canonical (0: dọc, 1 và 3: ngang, 2: dọc lộn ngược), như device.rs to_canonical.
+    case $(( (4 + ${ROT:-$UPRIGHT} - UPRIGHT) % 4 )) in
         1|3) ORIENT=landscape ;;
         *) ORIENT=portrait ;;
     esac
-    # TRACK_PORTRAIT_AMAZON, SENT_LANDSCAPE_TITOS…: tools/progress-screens.py.
+    SCREEN=$DIR/${PANEL:+$PANEL-}$ORIENT-$KIND.png
+    # TRACK_PORTRAIT_AMAZON, SENT_KV_LANDSCAPE_TITOS…: tools/progress-screens.py.
     # shellcheck disable=SC1091
     . "$DIR/layout.sh"
-    k=$(echo "${ORIENT}_$KIND" | tr a-z A-Z)
+    k=$(echo "${PANEL:+${PANEL}_}${ORIENT}_$KIND" | tr a-z A-Z)
     eval "set -- \$TRACK_$k \$SENT_$k \$DIGITS_$k"
     TX=$1; TY=$2; TW=$3; TH=$4
     # Hai điểm canh: cuối rãnh của thanh (thanh chỉ tô tới đó ở 100 %) và một chỗ tối của hình.
@@ -91,11 +117,12 @@ layout() {
     DX=$7; DY=$8; GSET=$9; GLYPH_W=${10}
 }
 
-# pixel x y: độ xám của một điểm trong fb0 (theo hướng đang xoay, có tính pan).
+# pixel x y: độ xám của một điểm trong fb0 (theo hướng đang xoay, có tính pan; 8 bpp). stride đổi
+# theo hướng: Voyage 1088 dọc, 1472 ngang (đo FW 5.13.6).
 pixel() {
     stride=$(cat "$FB/stride" 2>/dev/null)
     yoff=$(cut -d, -f2 "$FB/pan" 2>/dev/null)
-    dd if=/dev/fb0 bs=1 skip=$(( ($2 + ${yoff:-0}) * ${stride:-1280} + $1 )) count=1 2>/dev/null |
+    dd if="$FBDEV" bs=1 skip=$(( ($2 + ${yoff:-0}) * ${stride:-1280} + $1 )) count=1 2>/dev/null |
         od -An -tu1 | tr -d ' \n'
 }
 
@@ -127,9 +154,48 @@ draw_digits() { # "  7%", " 42%", "100%": chỉ vẽ lại ô nào đổi
     CELLS=$new
 }
 
+# ---------------------------------------------------------------- vẽ lại UI Amazon
+
+# Voyage (FW 5.13.6, đo 2026-12-21) không có xrefresh, và awesome của nó không nhận lệnh từ ngoài
+# (rc.lua không nạp awful.remote: awesome-client vô dụng). Nên trước khi vẽ lên UI Amazon, chụp phần
+# đang hiện của fb0 (save_under); `end refresh` chép nó lại và bắt EPDC hiện lên (eips -s). Chỉ chụp
+# khi UI Amazon đang ở trên màn hình (begin titos) và không có xrefresh. ~1,6 MB trong /var/run.
+save_under() {
+    rm -f "$UNDER" "$UNDER_INFO"
+    command -v xrefresh >/dev/null 2>&1 && return 0
+    gui_running || return 0
+    stride=$(cat "$FB/stride" 2>/dev/null)
+    yoff=$(cut -d, -f2 "$FB/pan" 2>/dev/null)
+    [ -n "$stride" ] || return 0
+    if [ "$ORIENT" = landscape ]; then w=$PH; h=$PW; else w=$PW; h=$PH; fi
+    dd if="$FBDEV" of="$UNDER" bs="$stride" skip="${yoff:-0}" count="$h" 2>/dev/null &&
+        echo "$ROT $stride $w $h" > "$UNDER_INFO"
+}
+
+# Bắt UI Amazon vẽ lại phần bị che: xrefresh (Oasis, Paperwhite 12); không có thì ảnh của save_under,
+# nếu fb0 vẫn cùng hướng; không có ảnh (về UI Amazon từ Titos: dưới là màn hình của Titos) thì mở lại
+# Home, thứ đang phải hiện.
+redraw() {
+    if command -v xrefresh >/dev/null 2>&1; then
+        DISPLAY=:0 xrefresh 2>/dev/null
+        return 0
+    fi
+    if [ -f "$UNDER" ] && read -r rot stride w h < "$UNDER_INFO" 2>/dev/null &&
+        [ "$(cat "$FB/rotate" 2>/dev/null)" = "$rot" ] && [ "$(cat "$FB/stride" 2>/dev/null)" = "$stride" ]; then
+        yoff=$(cut -d, -f2 "$FB/pan" 2>/dev/null)
+        dd if="$UNDER" of="$FBDEV" bs="$stride" seek="${yoff:-0}" count="$h" conv=notrunc 2>/dev/null &&
+            eips -s w="$w",h="$h" -f >/dev/null 2>&1
+    else
+        lipc-set-prop com.lab126.appmgrd start app://com.lab126.booklet.home >/dev/null 2>&1
+    fi
+    rm -f "$UNDER" "$UNDER_INFO"
+}
+
+# ---------------------------------------------------------------- vẽ
+
 draw_screen() {
     layout
-    eips -g "$DIR/$ORIENT-$KIND.png" -f >/dev/null 2>&1
+    eips -g "$SCREEN" -f >/dev/null 2>&1
     FILLED=0; CELLS=
     [ "$SHOWN" -gt 0 ] && { draw_fill "$SHOWN"; draw_digits "$SHOWN"; }
     E1=$(pixel $S1X $S1Y); E2=$(pixel $S2X $S2Y)
@@ -139,13 +205,16 @@ draw_screen() {
 
 ticker() {
     KIND=$1
+    model
     SHOWN=0
     T0=$(now)
+    layout
+    save_under
     draw_screen
     while :; do
         t=$(now)
         if [ $((t - T0)) -gt $TIMEOUT ]; then
-            gui_running && pidof KPPMainApp >/dev/null 2>&1 && DISPLAY=:0 xrefresh 2>/dev/null
+            gui_running && { pidof KPPMainApp || pidof cvm; } >/dev/null 2>&1 && redraw
             break
         fi
         read -r lo hi secs handover start _name < "$STAGE" 2>/dev/null || break
@@ -156,7 +225,9 @@ ticker() {
             if [ "$handover" = 1 ]; then
                 learn_current
                 : > "$HANDED"
-                rm -f "$STAGE"
+                # titos.sh không gọi end khi Titos đã lên: ảnh save_under (~1,6 MB) khỏi nằm lại
+                # trong tmpfs /var (64 MB trên Voyage).
+                rm -f "$STAGE" "$UNDER" "$UNDER_INFO"
                 break
             fi
             # Đừng nháy cả màn hình mỗi giây nếu UI Amazon còn đang vẽ.
@@ -194,7 +265,9 @@ stop_ticker() {
 
 cmd_begin() {
     command -v eips >/dev/null 2>&1 || return 0
-    [ -f "$DIR/portrait-$1.png" ] && [ -f "$DIR/layout.sh" ] || return 0
+    model
+    # Thiếu bộ màn hình của máy này (bản cũ của progress/): không hiện gì, hơn là vẽ sai cỡ.
+    [ -f "$DIR/${PANEL:+$PANEL-}portrait-$1.png" ] && [ -f "$DIR/layout.sh" ] || return 0
     stop_ticker
     rm -f "$HANDED"
     write_stage 0 0 1 0 ""
@@ -218,9 +291,9 @@ cmd_end() {
         stop_ticker
     fi
     if [ "$1" = refresh ] && [ -f "$STAGE" ] && [ ! -f "$HANDED" ] && gui_running; then
-        DISPLAY=:0 xrefresh 2>/dev/null
+        redraw
     fi
-    rm -f "$STAGE" "$HANDED"
+    rm -f "$STAGE" "$HANDED" "$UNDER" "$UNDER_INFO"
 }
 
 case "$1" in

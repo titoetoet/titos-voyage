@@ -276,7 +276,14 @@ pub fn run() -> Result<(), Error> {
     // Before any thread is spawned (see `termination_events`).
     let termination = kindle::termination_events();
 
-    let fb: Box<dyn Framebuffer> = Box::new(KindleFramebuffer::new(FB_DEVICE).context("can't create framebuffer")?);
+    let mut fb: Box<dyn Framebuffer> = Box::new(KindleFramebuffer::new(FB_DEVICE).context("can't create framebuffer")?);
+    // Home starts in portrait, upright or upside down, as the apps do (`ui::app::start_rotation`):
+    // started again by titos.sh while a book was read sideways, it stayed in landscape, for good
+    // on a Kindle without a gyroscope (the Voyage). A book opened in landscape turns it again.
+    let rotation = ui::app::start_rotation(fb.rotation());
+    if fb.rotation() != rotation {
+        fb.set_rotation(rotation).context("can't set the rotation")?;
+    }
 
     let mut context = build_context(fb).context("can't build context")?;
 

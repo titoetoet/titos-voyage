@@ -795,19 +795,36 @@ impl AudiobooksApp {
 
     // Player
 
+    /// How much shorter than the Oasis' (1680 px) the player is: the cover gives it up, and
+    /// what's under the cover moves up by as much. On the Voyage (1448 px) the controls would
+    /// otherwise be under the bottom buttons.
+    fn player_squeeze(&self) -> i32 {
+        // Oasis: the bottom buttons start 1341 px under the top, 67 px under the controls.
+        let need = self.top() + px(1341.0);
+        (need - self.bottom_buttons()[0].min.y).clamp(0, px(300.0))
+    }
+
+    /// The top of what's under the cover: `top()` on the Oasis, higher on a shorter screen.
+    fn player_top(&self) -> i32 {
+        self.top() - self.player_squeeze()
+    }
+
     fn cover_rect(&self) -> Rectangle {
         let (cx, t) = (self.rect.center().x, self.top());
-        rect![cx - px(240.0), t + px(36.0), cx + px(240.0), t + px(616.0)]
+        // 480 × 580 on the Oasis; as tall as there's room for, and as wide in proportion.
+        let h = px(580.0) - self.player_squeeze();
+        let half = px(240.0) * h / px(580.0);
+        rect![cx - half, t + px(36.0), cx + half, t + px(36.0) + h]
     }
 
     /// Title, author, chapter.
     fn player_text_rect(&self) -> Rectangle {
-        let t = self.top();
+        let t = self.player_top();
         rect![self.rect.min.x, t + px(626.0), self.rect.max.x, t + px(946.0)]
     }
 
     fn slider_y(&self) -> i32 {
-        self.top() + px(990.0)
+        self.player_top() + px(990.0)
     }
 
     fn slider_span(&self) -> (i32, i32) {
@@ -822,7 +839,7 @@ impl AudiobooksApp {
     }
 
     fn controls_rect(&self) -> Rectangle {
-        let y = self.top() + px(1178.0);
+        let y = self.player_top() + px(1178.0);
         rect![self.rect.min.x, y - px(96.0), self.rect.max.x, y + px(96.0)]
     }
 
@@ -1430,12 +1447,14 @@ impl AudiobooksApp {
             }
         }
         if big {
-            // A pattern of dots, as on the design's covers.
-            let cy = r.max.y - px(190.0);
+            // A pattern of dots, as on the design's covers; drawn for the Oasis' 580 px tall
+            // cover, smaller on a smaller one (the Voyage's player).
+            let s = |v: f32| px(v) * h / px(580.0);
+            let cy = r.max.y - s(190.0);
             for k in 0..9 {
                 for j in 0..3 {
-                    let x = r.center().x - px(160.0) + k * px(40.0) + j * px(13.0);
-                    let yy = cy + ((k * 7 + j * 3) % 5 - 2) * px(14.0);
+                    let x = r.center().x - s(160.0) + k * s(40.0) + j * s(13.0);
+                    let yy = cy + ((k * 7 + j * 3) % 5 - 2) * s(14.0);
                     fb.draw_disk(pt!(x, yy), px(3.0 + ((k + j) % 3) as f32), GRAY06);
                 }
             }
@@ -1601,6 +1620,7 @@ impl AudiobooksApp {
                 let w = text_width(fonts, style, s).min(width);
                 draw_text(fb, fonts, style, s, cx - w / 2, y, Some(width), BLACK);
             };
+            let t = self.player_top();
             centered(fb, fonts, &BIG_TITLE, &b.title, t + px(716.0));
             if let Some(author) = &b.author {
                 centered(fb, fonts, &BODY, author, t + px(784.0));

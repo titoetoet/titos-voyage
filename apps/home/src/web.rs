@@ -42,7 +42,8 @@ const MAX_PAGES: usize = 10;
 const MAX_CACHE_SIZE: u64 = 16 << 20;
 /// A page downloaded since is opened again as it is (going back, say).
 const FRESH: Duration = Duration::from_secs(30 * 60);
-/// The widest picture worth getting: the Oasis' screen is 1264 pixels wide.
+/// The widest picture worth getting: the Oasis' screen is 1264 pixels wide upright, the
+/// Voyage's 1072 (a little more on their side: pictures are scaled up a little there).
 const SCREEN_WIDTH: u32 = 1280;
 /// Phones get pages that fit a small screen: Chrome on Android, as it says it is (a word
 /// sites don't know, `Kindle`, gets the pages of computers from many of them).

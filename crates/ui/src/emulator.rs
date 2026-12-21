@@ -5,7 +5,8 @@
 //! settled (the main loop calls `set_idle(true)` when no event is pending):
 //!   wait 1.5 · tap X Y · dtap X Y (two taps, 80 ms apart) · hold X Y · swipe X1 Y1 X2 Y2 · drag X1 Y1 X2 Y2 (raw finger
 //!   events) · down|move|up X Y (one raw finger event) · button forward|backward ·
-//!   type TEXT · key return|backspace|left|right · back · rotate N · notify TEXT · sleep · wake (the
+//!   type TEXT · key return|backspace|left|right · back · rotate N (0 to 3, canonical: 0 upright
+//!   portrait, whatever the model's framebuffer says for it) · notify TEXT · sleep · wake (the
 //!   sleep screen, as `powerd` would) · shot FILE.png · quit
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +19,7 @@ use sdl2::pixels::PixelFormatEnum;
 use sdl2::rect::Rect as SdlRect;
 use sdl2::render::WindowCanvas;
 use crate::color::Color;
+use crate::device::CURRENT_DEVICE;
 use crate::framebuffer::{Framebuffer, Pixmap, UpdateMode};
 use crate::geom::{Dir, LinearDir, Point, Rectangle};
 use crate::gesture::GestureEvent;
@@ -41,7 +43,9 @@ pub struct SdlFramebuffer {
 impl SdlFramebuffer {
     pub fn new(canvas: WindowCanvas) -> SdlFramebuffer {
         let (width, height) = canvas.window().size();
-        SdlFramebuffer { canvas, pixmap: Pixmap::new(width, height, 3), rotation: 0, inverted: false }
+        // The window opens in upright portrait: the framebuffer's rotation for it is the model's
+        // (`rotate` 3 on the Voyage, as on the device).
+        SdlFramebuffer { canvas, pixmap: Pixmap::new(width, height, 3), rotation: CURRENT_DEVICE.startup_rotation(), inverted: false }
     }
 
     fn present(&mut self, rect: &Rectangle) -> Result<(), Error> {
@@ -111,7 +115,8 @@ impl Framebuffer for SdlFramebuffer {
 
     fn set_rotation(&mut self, n: i8) -> Result<(u32, u32), Error> {
         let (mut width, mut height) = self.dims();
-        if (width > height && n % 2 == 0) || (width < height && n % 2 == 1) {
+        let landscape = CURRENT_DEVICE.should_swap_axes(n);
+        if (width > height && !landscape) || (width < height && landscape) {
             std::mem::swap(&mut width, &mut height);
         }
         self.canvas.window_mut().set_size(width, height).ok();
@@ -298,7 +303,7 @@ pub fn run_script<E: ScriptEvent>(script: &str, tx: &Sender<E>, script_tx: &Send
             "sleep" => { tx.send(E::from(DeviceEvent::ScreenSaverOn)).ok(); },
             "wake" => { tx.send(E::from(DeviceEvent::ScreenSaverOff)).ok(); },
             "rotate" => {
-                if let Some(evt) = E::rotate(num(0) as i8) {
+                if let Some(evt) = E::rotate(CURRENT_DEVICE.from_canonical(num(0) as i8 & 3)) {
                     tx.send(evt).ok();
                 }
             },

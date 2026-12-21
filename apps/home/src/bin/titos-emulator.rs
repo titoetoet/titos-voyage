@@ -43,8 +43,10 @@ use home::context::Context;
 use home::pt;
 
 pub const APP_NAME: &str = "Titos";
-// The Kindle Oasis 3 is natively portrait.
-const DEFAULT_ROTATION: i8 = 0;
+// Upright portrait, in the emulated model's framebuffer rotation (`rotate` 3 on the Voyage).
+fn default_rotation() -> i8 {
+    CURRENT_DEVICE.startup_rotation()
+}
 
 
 pub fn build_context(fb: Box<dyn Framebuffer>) -> Result<Context, Error> {
@@ -377,9 +379,9 @@ fn main() -> Result<(), Error> {
                     if let Some(v) = history.pop() {
                         view = v;
                         if view.is::<Home>() {
-                            if context.display.rotation % 2 != 0 {
-                                if let Ok(dims) = context.fb.set_rotation(DEFAULT_ROTATION) {
-                                    context.display.rotation = DEFAULT_ROTATION;
+                            if CURRENT_DEVICE.should_swap_axes(context.display.rotation) {
+                                if let Ok(dims) = context.fb.set_rotation(default_rotation()) {
+                                    context.display.rotation = default_rotation();
                                     context.display.dims = dims;
                                 }
                             }

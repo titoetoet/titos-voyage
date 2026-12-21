@@ -337,8 +337,17 @@ impl App {
         let body = self.regions().body;
         match self.layout {
             Layout::List => (body.height() as i32 / px(ROW_H)).max(1) as usize,
-            Layout::Grid => ((body.height() as i32 / px(TILE_H)).max(1) * GRID_COLS) as usize,
+            Layout::Grid => ((body.height() as i32 / self.tile_h()).max(1) * GRID_COLS) as usize,
         }
+    }
+
+    /// The height of the grid's tiles: `TILE_H`, or a little less when one more row then fits
+    /// (at least 90 %: the Voyage's 1448 px get three rows rather than two and a gap).
+    fn tile_h(&self) -> i32 {
+        let h = self.regions().body.height() as i32 - px(8.0);
+        let rows = (h / px(TILE_H)).max(1);
+        let lower = h / (rows + 1);
+        if lower * 10 >= px(TILE_H) * 9 { lower } else { px(TILE_H) }
     }
 
     fn pages(&self) -> usize {
@@ -357,8 +366,9 @@ impl App {
                 let w = (body.width() as i32 - 2 * px(MARGIN)) / GRID_COLS;
                 let (row, col) = (k as i32 / GRID_COLS, k as i32 % GRID_COLS);
                 let x = body.min.x + px(MARGIN) + col * w;
-                let y = body.min.y + px(8.0) + row * px(TILE_H);
-                rect![x, y, x + w, y + px(TILE_H)]
+                let th = self.tile_h();
+                let y = body.min.y + px(8.0) + row * th;
+                rect![x, y, x + w, y + th]
             },
         }
     }
@@ -1469,7 +1479,7 @@ impl App {
 
     fn tile_cover_size(&self) -> (u32, u32) {
         let r = self.item_rect(0);
-        ((r.width() as i32 - px(60.0)) as u32, (px(TILE_H) - px(150.0)) as u32)
+        ((r.width() as i32 - px(60.0)) as u32, (r.height() as i32 - px(150.0)) as u32)
     }
 
     fn render_tile(&self, fb: &mut dyn Framebuffer, fonts: &mut Fonts, entry: &Entry, r: Rectangle) {
@@ -1584,6 +1594,8 @@ impl App {
         let fg: Color = if dark { WHITE } else if enabled { BLACK } else { GRAY10 };
         let style = sans(72);
         let tw = if label.is_empty() { 0 } else { text_width(fonts, &style, label) };
+        // A narrow button (the sheet's five on the Voyage's 1072 px): the label without its icon.
+        let icon = icon.filter(|_| tw == 0 || px(44.0) + px(16.0) + tw <= r.width() as i32 - 2 * px(14.0));
         let iw = if icon.is_some() { px(44.0) } else { 0 };
         let gap = if icon.is_some() && tw > 0 { px(16.0) } else { 0 };
         let x = r.center().x - (iw + gap + tw) / 2;

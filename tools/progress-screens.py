@@ -2,7 +2,7 @@
 """Draws the screens progress.sh shows while the Kindle switches between the Amazon UI and
 Titos, and where the bar, the percentage and the sentinel point go on them.
 
-    python3 -I tools/progress-screens.py      (needs rsvg-convert and ffmpeg)
+    python3 -I tools/progress-screens.py [out dir]     (needs rsvg-convert and ffmpeg)
 
 The pictures come from the designs: tools/progress-design.webp (two mock-ups side by side,
 the left one is the way back to the Amazon UI) and tools/progress-design-titos.webp (the way
@@ -14,17 +14,25 @@ Writes system/progress/{portrait,landscape}-{amazon,titos}.png, the glyphs of th
 in two sizes (m-d0.png … m-d9.png, m-pct.png, m-blank.png, and l-…) and system/progress/layout.sh, where progress.sh reads
 the places to draw: the images and the places the bar fills can't drift apart.
 
+Two panels: the Oasis' and the Paperwhite 12's, 1264 × 1680, which the designs below are measured
+on, and the Voyage's, 1072 × 1448 (kv-portrait-…, kv-landscape-…, KV_… in layout.sh): the same
+screen scaled down to fit and centred, the bar and the numbers placed on whole pixels.
+
 The words sit in the lower half: while the framework starts, Amazon may show its
 "Application Error" popup in the middle of the screen (docs/00-jailbreak.md).
 """
 import base64
 import os
 import subprocess
+import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 OUT = os.path.join(ROOT, "system", "progress")
+
+# The panels, in portrait: the prefix of their files, of their names in layout.sh, and their size.
+PANELS = [("", "", 1264, 1680), ("kv-", "KV_", 1072, 1448)]
 FONTS = os.path.join(ROOT, "assets", "fonts")
 
 BLACK, DARK, GREY, LIGHT = "#000000", "#222222", "#555555", "#e6e6e6"
@@ -75,9 +83,38 @@ def text(x, y, size, content, color=BLACK, weight="normal", anchor="middle"):
             f'font-weight="{weight}" fill="{color}" text-anchor="{anchor}">{content}</text>')
 
 
-def bar_svg(x, y, w, h, stroke, fill):
+class Fit:
+    """The design (drawn for dw × dh) on a panel of W × H: scaled by s to fit, centred."""
+
+    def __init__(self, dw, dh, W, H):
+        self.W, self.H = W, H
+        self.s = min(W / dw, H / dh)
+        self.ox, self.oy = (W - dw * self.s) / 2, (H - dh * self.s) / 2
+
+    def x(self, v):
+        return round(self.ox + v * self.s)
+
+    def y(self, v):
+        return round(self.oy + v * self.s)
+
+    def n(self, v):
+        return round(v * self.s)
+
+    def group(self, body):
+        """The picture and the words, drawn in the design's coordinates."""
+        if self.s == 1 and self.ox == 0 and self.oy == 0:
+            return body
+        return ([f'<g transform="translate({self.ox:.3f} {self.oy:.3f}) scale({self.s:.6f})">']
+                + body + ['</g>'])
+
+    def bar(self, x, y, w, h, stroke, fill):
+        """The bar on whole pixels of the panel: the track progress.sh fills must be the one drawn."""
+        return self.x(x), self.y(y), self.n(w), self.n(h), max(2, self.n(stroke)), fill, self.n(6)
+
+
+def bar_svg(x, y, w, h, stroke, fill, pad=6):
     """The frame and the empty track; returns the svg and the track (what progress.sh fills)."""
-    inset = 6 + stroke
+    inset = pad + stroke
     track = (x + inset, y + inset, w - 2 * inset, h - 2 * inset)
     half = stroke / 2
     svg = (f'<rect x="{x + half}" y="{y + half}" width="{w - stroke}" height="{h - stroke}" '
@@ -93,25 +130,28 @@ def digits_at(center, top, size):
     return center - (3 * gw + pw) // 2, top - (base - round(font * 0.714))
 
 
-def portrait(kind, art_uri):
+def portrait(kind, art_uri, W, H):
     P = PORTRAIT[kind]
-    W, H = 1264, 1680
+    DW, DH = 1264, 1680
+    f = Fit(DW, DH, W, H)
     y0, y1 = P["blank"]
-    body = [f'<image href="{art_uri}" x="0" y="0" width="{W}" height="{H}"/>',
-            f'<rect x="0" y="{y0}" width="{W}" height="{y1 - y0}" fill="#ffffff"/>']
-    body += [text(W // 2, base, size, words, color, weight)
+    body = [f'<image href="{art_uri}" x="0" y="0" width="{DW}" height="{DH}"/>',
+            f'<rect x="0" y="{y0}" width="{DW}" height="{y1 - y0}" fill="#ffffff"/>']
+    body += [text(DW // 2, base, size, words, color, weight)
              for words, size, base, color, weight in P["lines"]]
-    svg, track = bar_svg(*P["bar"])
+    body = f.group(body)
+    svg, track = bar_svg(*f.bar(*P["bar"]))
     body.append(svg)
     bx, _, bw = P["bar"][:3]
-    digits = digits_at(bx + bw // 2, P["digits_top"], P["glyphs"])
-    return W, H, body, track, digits
+    digits = digits_at(f.x(bx + bw // 2), f.y(P["digits_top"]), P["glyphs"])
+    return body, track, digits, f
 
 
-def landscape(kind, art_uri):
+def landscape(kind, art_uri, W, H):
     """The portrait picture (without its words) on the left, the words and bar on the right."""
     P = PORTRAIT[kind]
-    W, H = 1680, 1264
+    f = Fit(1680, 1264, W, H)
+    H = 1264
     a0, a1 = P["art"]
     # The picture, scaled to fit 820 × 1000 and centred in the left half.
     s = min(820 / 1264, 1000 / (a1 - a0))
@@ -128,11 +168,12 @@ def landscape(kind, art_uri):
     ssize = min(ssize, 30, int(760 / (0.5 * len(sub))))
     body.append(text(cx, 520, tsize, title, tcol, tw))
     body.append(text(cx, 590, ssize, sub, scol, sw))
+    body = f.group(body)
     bar = (cx - 360, 660, 720, 50) + P["bar"][4:]
-    svg, track = bar_svg(*bar)
+    svg, track = bar_svg(*f.bar(*bar))
     body.append(svg)
-    digits = digits_at(cx, bar[1] + bar[3] + 40, P["glyphs"])
-    return W, H, body, track, digits, (ax, ay, s, a0)
+    digits = digits_at(f.x(cx), f.y(bar[1] + bar[3] + 40), P["glyphs"])
+    return body, track, digits, f, (ax, ay, s, a0)
 
 
 def glyph(ch, size, pct=False):
@@ -146,11 +187,11 @@ def run(cmd, **kw):
     subprocess.run(cmd, check=True, **kw)
 
 
-def render(name, W, H, body, tmp):
+def render(name, W, H, body, tmp, out):
     """SVG → 8-bit grey PNG in OUT; returns its raw pixels."""
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">'
            f'<rect width="{W}" height="{H}" fill="#ffffff"/>' + "\n".join(body) + "</svg>")
-    path = os.path.join(OUT, name + ".png")
+    path = os.path.join(out, name + ".png")
     rgba = os.path.join(tmp, name + ".png")
     run(["rsvg-convert", "-b", "white", "-o", rgba], input=svg.encode(),
         env={**os.environ, "FONTCONFIG_FILE": os.path.join(tmp, "fonts.conf")})
@@ -166,8 +207,9 @@ def sentinel(pixels, W, near, avoid):
     """A point of the picture in a flat patch that isn't white (white is what the next UI paints
     most), close to `near`. `avoid`: (y0, y1) bands with the bar."""
     nx, ny = near
+    H = len(pixels) // W
     best = None
-    for y in range(max(3, ny - 300), ny + 300, 3):
+    for y in range(max(3, ny - 300), min(H - 3, ny + 300), 3):
         if any(a <= y <= b for a, b in avoid):
             continue
         for x in range(max(3, nx - 400), min(W - 3, nx + 400), 3):
@@ -186,7 +228,8 @@ def sentinel(pixels, W, near, avoid):
 
 
 def main():
-    os.makedirs(OUT, exist_ok=True)
+    out = sys.argv[1] if len(sys.argv) > 1 else OUT
+    os.makedirs(out, exist_ok=True)
     layout = []
     with tempfile.TemporaryDirectory() as tmp:
         # Only Titos' fonts: the screens look the same whatever the computer has.
@@ -203,28 +246,32 @@ def main():
             with open(art, "rb") as f:
                 uri = "data:image/png;base64," + base64.b64encode(f.read()).decode()
 
-            W, H, body, track, digits = portrait(kind, uri)
-            px = render(f"portrait-{kind}", W, H, body, tmp)
             P = PORTRAIT[kind]
-            sent = sentinel(px, W, P["probe"], [P["blank"]])
-            layout.append(("PORTRAIT", kind, track, sent, digits, P["glyphs"]))
+            for prefix, key, W, H in PANELS:
+                body, track, digits, f = portrait(kind, uri, W, H)
+                px = render(f"{prefix}portrait-{kind}", W, H, body, tmp, out)
+                y0, y1 = P["blank"]
+                sent = sentinel(px, W, (f.x(P["probe"][0]), f.y(P["probe"][1])),
+                                [(f.y(y0), f.y(y1))])
+                layout.append((key + "PORTRAIT", kind, track, sent, digits, P["glyphs"]))
 
-            W, H, body, track, digits, (ax, ay, s, a0) = landscape(kind, uri)
-            px = render(f"landscape-{kind}", W, H, body, tmp)
-            probe = (round(ax + P["probe"][0] * s), round(ay + (P["probe"][1] - a0) * s))
-            sent = sentinel(px, W, probe, [(track[1] - 20, track[1] + track[3] + 20)])
-            layout.append(("LANDSCAPE", kind, track, sent, digits, P["glyphs"]))
+                body, track, digits, f, (ax, ay, s, a0) = landscape(kind, uri, H, W)
+                px = render(f"{prefix}landscape-{kind}", H, W, body, tmp, out)
+                probe = (f.x(ax + P["probe"][0] * s), f.y(ay + (P["probe"][1] - a0) * s))
+                sent = sentinel(px, H, probe, [(track[1] - 20, track[1] + track[3] + 20)])
+                layout.append((key + "LANDSCAPE", kind, track, sent, digits, P["glyphs"]))
 
         for size in GLYPHS:
             for d in range(10):
-                render(f"{size}-d{d}", *glyph(str(d), size), tmp)
-            render(f"{size}-pct", *glyph("%", size, pct=True), tmp)
-            render(f"{size}-blank", *glyph("", size), tmp)
+                render(f"{size}-d{d}", *glyph(str(d), size), tmp, out)
+            render(f"{size}-pct", *glyph("%", size, pct=True), tmp, out)
+            render(f"{size}-blank", *glyph("", size), tmp, out)
 
-    with open(os.path.join(OUT, "layout.sh"), "w") as f:
+    with open(os.path.join(out, "layout.sh"), "w") as f:
         f.write("# Written by tools/progress-screens.py: where progress.sh draws, in screen pixels.\n"
                 "# TRACK: x y width height of what the bar fills; SENT: x y of a flat dark point of\n"
-                "# the picture; DIGITS: x y of the first glyph of the percentage, glyph set, digit width.\n")
+                "# the picture; DIGITS: x y of the first glyph of the percentage, glyph set, digit width.\n"
+                "# KV_…: the Voyage's panel (1072 × 1448 in portrait); the others 1264 × 1680.\n")
         for orient, kind, track, sent, digits, size in layout:
             k = f"{orient}_{kind.upper()}"
             f.write(f"TRACK_{k}='{' '.join(map(str, track))}'\n")

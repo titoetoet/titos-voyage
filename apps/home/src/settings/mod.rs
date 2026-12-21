@@ -547,19 +547,21 @@ mod tests {
 
     #[test]
     fn tap_zones() {
-        let (w, h) = (1264, 1680);
-        let k = TapZones::Kindle;
-        // The left quarter back, the rest forward: the middle of the page too.
-        assert_eq!(k.zone(100, 800, w, h), TapZone::Previous);
-        assert_eq!(k.zone(632, 800, w, h), TapZone::Next);
-        assert_eq!(k.zone(1200, 800, w, h), TapZone::Next);
-        // The top and bottom bands: the bars.
-        assert_eq!(k.zone(632, 100, w, h), TapZone::Bars);
-        assert_eq!(k.zone(100, 1600, w, h), TapZone::Bars);
-        let c = TapZones::Columns;
-        assert_eq!(c.zone(100, 800, w, h), TapZone::Previous);
-        assert_eq!(c.zone(632, 800, w, h), TapZone::Bars);
-        assert_eq!(c.zone(1200, 100, w, h), TapZone::Next);
+        // The Oasis' page and the Voyage's, both ways: the zones are fractions of the page.
+        for (w, h) in [(1264, 1680), (1680, 1264), (1072, 1448), (1448, 1072)] {
+            let k = TapZones::Kindle;
+            // The left quarter back, the rest forward: the middle of the page too.
+            assert_eq!(k.zone(100, h / 2, w, h), TapZone::Previous);
+            assert_eq!(k.zone(w / 2, h / 2, w, h), TapZone::Next);
+            assert_eq!(k.zone(w - 60, h / 2, w, h), TapZone::Next);
+            // The top and bottom bands: the bars.
+            assert_eq!(k.zone(w / 2, 100, w, h), TapZone::Bars);
+            assert_eq!(k.zone(100, h - 80, w, h), TapZone::Bars);
+            let c = TapZones::Columns;
+            assert_eq!(c.zone(100, h / 2, w, h), TapZone::Previous);
+            assert_eq!(c.zone(w / 2, h / 2, w, h), TapZone::Bars);
+            assert_eq!(c.zone(w - 60, 100, w, h), TapZone::Next);
+        }
         // Left out of the file: like a Kindle.
         assert_eq!(ReaderSettings::default().tap_zones, TapZones::Kindle);
     }

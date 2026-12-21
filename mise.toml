@@ -577,7 +577,12 @@ scp -r system/progress "$KINDLE_HOST:/mnt/us/custom/"
 ssh "$KINDLE_HOST" "mkdir -p /mnt/us/custom /mnt/us/Applications/Titos && rm -f /mnt/us/documents/Titos.sh"
 scp system/kpm-app.sh "$KINDLE_HOST:/mnt/us/custom/"
 scp system/applications/titos.sh "$KINDLE_HOST:/mnt/us/Applications/Titos/titos.sh"
-ssh "$KINDLE_HOST" sh /mnt/us/custom/kpm-app.sh add titos Titos /mnt/us/Applications/Titos/titos.sh
+# Voyage (FW 5.13.6), Oasis 2: sqlite3 của máy không đọc được kpm.db (bảng STRICT), sửa nó trên PC
+# như deploy/app-deploy.sh.
+case "$KINDLE_MODEL" in
+  kv|koa2) deploy/koa2-kpm-app.sh add titos Titos /mnt/us/Applications/Titos/titos.sh ;;
+  *) ssh "$KINDLE_HOST" sh /mnt/us/custom/kpm-app.sh add titos Titos /mnt/us/Applications/Titos/titos.sh ;;
+esac
 # Tự mở Titos khi boot (system/scripts/autostart.sh của bản Titos đã deploy, cần scripts/kindle/ cạnh nó):
 # Oasis: khối có đánh dấu trong /mnt/us/emergency.sh; Paperwhite 12: job upstart (ghi rootfs MỘT lần,
 # có kiểm tra) + file cờ /var/local/titos/autostart. Tắt: ssh kindle sh /var/local/titos/scripts/autostart.sh off

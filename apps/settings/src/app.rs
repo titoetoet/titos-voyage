@@ -60,8 +60,11 @@ const ICON: f32 = 60.0;
 const TEXT_X: f32 = 112.0;
 const MAIN_ROW: f32 = LIST_ROW_BIG_HEIGHT;
 /// A list of links a little too long for the screen gets lower rows rather than a second
-/// sheet (the main page, This Kindle), down to this share of their height.
-const MIN_FIT: f32 = 0.85;
+/// sheet (the main page, This Kindle): all of them down to this share of their height...
+const UNIFORM_FIT: f32 = 0.85;
+/// ... else the links alone, down to this share: 0.75, a big row (180 px) as high as a plain
+/// one; the main page on the Voyage's 1448 px needs 0.77.
+const MIN_FIT: f32 = 0.75;
 const ROW: f32 = LIST_ROW_HEIGHT;
 const ROW_SUB: f32 = LIST_ROW_SUB_HEIGHT;
 const SECTION_H: f32 = 92.0;
@@ -1381,19 +1384,42 @@ impl SettingsApp {
         let top = body.min.y + px(8.0);
         let room = body.max.y - top;
         let mut total: i32 = heights.iter().sum();
-        if matches!(self.page(), Page::Main | Page::Kindle) && total > room && total as f32 * MIN_FIT <= room as f32 {
+        // Too long for that (the Voyage's 1448 px): only the links get lower, the card's insides
+        // are drawn at fixed offsets.
+        let flex: i32 = rows.iter().zip(&heights).filter(|(r, _)| matches!(r.kind, Kind::Nav { .. })).map(|(_, h)| *h).sum();
+        let fixed = total - flex;
+        let fitting = matches!(self.page(), Page::Main | Page::Kindle) && total > room;
+        if fitting && total as f32 * UNIFORM_FIT <= room as f32 {
+            // A little too long (the Oasis): every row a little lower.
             heights.iter_mut().for_each(|h| *h = *h * room / total);
             total = heights.iter().sum();
+        } else if fitting && flex > 0 && (fixed as f32 + flex as f32 * MIN_FIT) <= room as f32 {
+            for (r, h) in rows.iter().zip(heights.iter_mut()) {
+                if matches!(r.kind, Kind::Nav { .. }) {
+                    *h = *h * (room - fixed) / flex;
+                }
+            }
+            total = heights.iter().sum();
+        }
+        // A layout's sketch gets smaller rather than push its button to a second sheet (the
+        // Voyage's 1448 px), down to 60 %.
+        if total > room {
+            if let Some(i) = rows.iter().position(|r| matches!(r.kind, Kind::Sketch(_))) {
+                let cut = (total - room).min(heights[i] * 2 / 5);
+                heights[i] -= cut;
+                total -= cut;
+            }
         }
         let paged = top + total > body.max.y;
         let bottom = if paged { body.max.y - px(PAGER_H) } else { body.max.y };
         let mut groups: Vec<Vec<(i32, Row)>> = vec![Vec::new()];
         let mut y = top;
+        let after: Vec<i32> = heights.iter().skip(1).copied().collect();
         let pairs: Vec<(Row, i32)> = rows.into_iter().zip(heights).collect();
-        let count = pairs.len();
         for (i, (row, h)) in pairs.into_iter().enumerate() {
-            // A section's title doesn't end a sheet: it goes with its first row.
-            let next = if matches!(row.kind, Kind::Section(_)) && i + 1 < count { px(ROW) } else { 0 };
+            // A section's title doesn't end a sheet: it goes with its first row (whose height
+            // counts, not `ROW`: a row with a subtitle left the title alone at the bottom).
+            let next = if matches!(row.kind, Kind::Section(_)) { after.get(i).copied().unwrap_or(0) } else { 0 };
             if y + h + next > bottom && !groups.last().unwrap().is_empty() {
                 groups.push(Vec::new());
                 y = top;

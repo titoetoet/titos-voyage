@@ -14,6 +14,7 @@ use crate::ui::*;
 /// The strip's height, in pixels at 300 DPI, with two lines of times above it.
 const HEIGHT: f32 = 372.0;
 const LABEL_H: f32 = 50.0;
+const LANE: f32 = 50.0;
 
 /// The evening's warmth: hours of the day (0 to 24).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,6 +39,9 @@ pub struct Rhythm {
     pub night: Option<Night>,
     /// Now, in hours.
     pub now: f32,
+    /// The upper lane, for the warmth: not on a Kindle without warm light (Voyage, Oasis 2),
+    /// where the strip is the night alone.
+    pub warmth_lane: bool,
 }
 
 /// `"20:30"` → 20.5.
@@ -79,7 +83,7 @@ impl Rhythm {
 
     /// Its height, in pixels at 300 DPI.
     pub fn height(&self) -> f32 {
-        HEIGHT - (2 - self.label_lines()) as f32 * LABEL_H
+        HEIGHT - (2 - self.label_lines()) as f32 * LABEL_H - if self.warmth_lane { 0.0 } else { LANE }
     }
 
     /// The times where something changes, by hour, each label once.
@@ -121,8 +125,10 @@ pub fn draw(fb: &mut dyn Framebuffer, fonts: &mut Fonts, r: &Rectangle, rhythm: 
     // The times above, on up to two lines when they're close.
     let label_h = px(LABEL_H);
     let bar_top = r.min.y + px(24.0) + rhythm.label_lines() as i32 * label_h + px(14.0);
-    let lane = px(50.0);
-    let bar = rect![x0, bar_top, x1, bar_top + 2 * lane];
+    let lane = px(LANE);
+    let lanes = if rhythm.warmth_lane { 2 } else { 1 };
+    let bar = rect![x0, bar_top, x1, bar_top + lanes * lane];
+    let night_top = bar.max.y - lane;
     let mut ends = [i32::MIN; 2];
     let mut labels = Vec::new();
     for (h, text) in rhythm.marks() {
@@ -145,24 +151,29 @@ pub fn draw(fb: &mut dyn Framebuffer, fonts: &mut Fonts, r: &Rectangle, rhythm: 
     for x in bar.min.x..bar.max.x {
         let h = (x - x0) as f32 / width as f32 * 24.0;
         let t = rhythm.warmth_at(h);
-        if t > 0.0 {
+        if t > 0.0 && rhythm.warmth_lane {
             fb.draw_rectangle(&rect![x, bar.min.y, x + 1, bar.min.y + lane], warm_gray(t));
         }
         if rhythm.night_at(h) {
-            fb.draw_rectangle(&rect![x, bar.min.y + lane, x + 1, bar.max.y], GRAY04);
+            fb.draw_rectangle(&rect![x, night_top, x + 1, bar.max.y], GRAY04);
         }
     }
     // Every six hours, a faint line; the lanes apart; the frame.
     for h in [6.0, 12.0, 18.0] {
         let x = x_of(h);
-        for (y0, y1, night) in [(bar.min.y, bar.min.y + lane, false), (bar.min.y + lane, bar.max.y, true)] {
+        let warm_lane = rhythm.warmth_lane.then_some((bar.min.y, bar.min.y + lane, false));
+        for (y0, y1, night) in warm_lane.into_iter().chain([(night_top, bar.max.y, true)]) {
             let on_dark = if night { rhythm.night_at(h) } else { rhythm.warmth_at(h) > 0.6 };
             vline(fb, x, y0 + px(8.0), y1 - px(8.0), px(2.0).max(1), if on_dark { GRAY08 } else { GRAY12 });
         }
     }
-    hline(fb, bar.min.x, bar.max.x, bar.min.y + lane - px(1.0), px(2.0).max(1), GRAY10);
+    if rhythm.warmth_lane {
+        hline(fb, bar.min.x, bar.max.x, bar.min.y + lane - px(1.0), px(2.0).max(1), GRAY10);
+    }
     outline(fb, &bar, px(10.0), px(3.0), BLACK);
-    draw_icon(fb, "thermometer", lane_icon, pt!(left + lane_icon / 2, bar.min.y + lane / 2), if rhythm.warm.is_some() { BLACK } else { GRAY10 });
+    if rhythm.warmth_lane {
+        draw_icon(fb, "thermometer", lane_icon, pt!(left + lane_icon / 2, bar.min.y + lane / 2), if rhythm.warm.is_some() { BLACK } else { GRAY10 });
+    }
     draw_icon(fb, "moon", lane_icon, pt!(left + lane_icon / 2, bar.max.y - lane / 2), if rhythm.night.is_some() { BLACK } else { GRAY10 });
 
     // Now: a small triangle under the strip.
@@ -197,10 +208,12 @@ pub fn draw(fb: &mut dyn Framebuffer, fonts: &mut Fonts, r: &Rectangle, rhythm: 
         fb.draw_rectangle(&s, color);
         outline(fb, &s, px(4.0), px(2.0), BLACK);
     };
-    let warm_text = if rhythm.warm.is_some() { "Warmer light" } else { "Warm evenings off" };
-    swatch(fb, x, if rhythm.warm.is_some() { warm_gray(0.7) } else { WHITE });
-    x += px(60.0);
-    x += draw_label(fb, fonts, &sans(60), warm_text, &lr, x, GRAY04) + px(40.0);
+    if rhythm.warmth_lane {
+        let warm_text = if rhythm.warm.is_some() { "Warmer light" } else { "Warm evenings off" };
+        swatch(fb, x, if rhythm.warm.is_some() { warm_gray(0.7) } else { WHITE });
+        x += px(60.0);
+        x += draw_label(fb, fonts, &sans(60), warm_text, &lr, x, GRAY04) + px(40.0);
+    }
     let night_text = match rhythm.night {
         Some(Night { dark: true, wifi_off: true, .. }) => "Night: dark pages, Wi-Fi off",
         Some(Night { dark: true, .. }) => "Night: dark pages",
@@ -218,7 +231,8 @@ mod tests {
 
     fn rhythm() -> Rhythm {
         Rhythm { warm: Some(Warm { start: 20.0, end: 23.0, morning: 7.0 }),
-                 night: Some(Night { start: 22.0, morning: 7.0, dark: true, wifi_off: false }), now: 12.0 }
+                 night: Some(Night { start: 22.0, morning: 7.0, dark: true, wifi_off: false }), now: 12.0,
+                 warmth_lane: true }
     }
 
     #[test]
@@ -239,7 +253,7 @@ mod tests {
         assert_eq!(r.warmth_at(3.0), 1.0);
         assert_eq!(r.warmth_at(7.5), 0.0);
         assert!(r.night_at(23.0) && r.night_at(6.9) && !r.night_at(7.1) && !r.night_at(21.9));
-        let off = Rhythm { warm: None, night: None, now: 0.0 };
+        let off = Rhythm { warm: None, night: None, now: 0.0, warmth_lane: true };
         assert_eq!(off.warmth_at(23.0), 0.0);
         assert!(!off.night_at(23.0));
     }
@@ -249,5 +263,12 @@ mod tests {
         // 07:00 is both mornings: one label.
         let m: Vec<String> = rhythm().marks().into_iter().map(|(_, t)| t).collect();
         assert_eq!(m, ["07:00", "20:00", "22:00", "23:00"]);
+    }
+
+    #[test]
+    fn night_alone() {
+        // No warm light (Voyage, Oasis 2): one lane less.
+        let r = Rhythm { warm: None, warmth_lane: false, ..rhythm() };
+        assert_eq!(r.height(), HEIGHT - LANE);
     }
 }

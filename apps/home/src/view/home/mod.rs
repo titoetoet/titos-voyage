@@ -553,6 +553,12 @@ impl Home {
     /// The Library screen: header, the books added lately, filters, books. Or Insights,
     /// or the books with highlights or notes, opened from the dashboard.
     fn place_library_screen(&mut self, area: Rectangle, books: Vec<Info>, hub: &Hub, context: &mut Context) {
+        // Under the Recently Added row and the filters, the books keep at least this much, at
+        // 300 DPI, or the row is left out. Upright, the wide cards and a row of covers: the
+        // Oasis has ~850 there, the Voyage ~620. On its side, a row of covers: the Oasis has
+        // ~440, the Voyage ~250.
+        const LIBRARY_PANEL_MIN_HEIGHT: f32 = 700.0;
+        const LIBRARY_PANEL_MIN_HEIGHT_SIDE: f32 = 350.0;
         let mut y = area.min.y;
         let section = self.library_section;
         if !self.search_visible && section == Section::Insights {
@@ -580,7 +586,11 @@ impl Home {
             };
             self.children.push(Box::new(header) as Box<dyn View>);
             y += h;
-            if self.shows_recent_row(books.len()) {
+            // Its books, the filters and a page of the others (wide cards and a row of
+            // covers): without room for them all (a short screen), the books alone.
+            let room = area.max.y - y - px(RECENT_HEIGHT) - px(FILTER_HEIGHT);
+            let min = if area.height() > area.width() { LIBRARY_PANEL_MIN_HEIGHT } else { LIBRARY_PANEL_MIN_HEIGHT_SIDE };
+            if self.shows_recent_row(books.len()) && room >= px(min) {
                 let h = px(RECENT_HEIGHT);
                 let row = self.recent_row(rect![area.min.x, y, area.max.x, y + h], &books, hub, context);
                 if !row.is_empty() {
@@ -869,7 +879,8 @@ impl Home {
         let mut books = self.all_books(context);
         // Not twice on one screen: the Library screen's Recently Added books are in their row
         // above the others, Home's book in progress in its card (unless it's the only one).
-        let elsewhere: Vec<PathBuf> = if self.shows_recent_row(books.len()) && self.query.is_none() {
+        let elsewhere: Vec<PathBuf> = if self.shows_recent_row(books.len()) && self.query.is_none() &&
+                                         self.children.iter().any(|c| c.is::<RecentRow>()) {
             library::recently_added(&books).into_iter().map(|info| info.file.path).collect()
         } else if self.mode == Mode::Home && self.section == Section::Library && !self.search_visible && books.len() > 1 {
             self.hero_path().into_iter().collect()
@@ -925,13 +936,17 @@ impl Home {
     /// ones added last; and how many are on the first. The book of the "continue
     /// reading" card isn't picked.
     fn shelf_entries(&self, context: &Context) -> (Vec<Entry>, usize) {
-        let size = self.panel_index()
+        let (size, single) = self.panel_index()
             .and_then(|i| self.child(i).downcast_ref::<LibraryPanel>())
-            .map_or(4, |panel| panel.shelf_size());
+            .map_or((4, false), |panel| (panel.shelf_size(), panel.single_shelf()));
         let mut books = self.all_books(context);
         let current = continue_reading(&books).map(|info| info.file.path);
         books.sort_by(|a, b| b.added.cmp(&a.added));
         let recent: Vec<Info> = books.drain(..size.min(books.len())).collect();
+        // Room for one shelf only: the books added lately.
+        if single {
+            return (recent.into_iter().map(Entry::Book).collect(), 0);
+        }
         books.retain(|info| Some(&info.file.path) != current.as_ref());
         // The books being read, the one read last first; then books picked at random.
         let (mut reading, mut books): (Vec<Info>, Vec<Info>) = books.into_iter()
@@ -1407,7 +1422,9 @@ impl Home {
             }
         }
         let margin = px(26.0);
-        let bounds = rect![self.rect.min.x + margin, self.rect.min.y, self.rect.max.x - margin, self.rect.max.y];
+        // Under the status bar.
+        let top = self.rect.min.y + px(STATUS_HEIGHT) + px(12.0);
+        let bounds = rect![self.rect.min.x + margin, top, self.rect.max.x - margin, self.rect.max.y];
         let bottom = self.rect.max.y - px(NAV_HEIGHT);
         let panel = LauncherPanel::new(kind, bounds, bottom, context);
         rq.add(RenderData::new(panel.id(), *panel.rect(), UpdateMode::Gui));

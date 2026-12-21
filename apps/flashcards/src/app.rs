@@ -617,7 +617,7 @@ impl FlashApp {
             y += px(40.0);
             for line in lines {
                 y += metrics(fonts, &UI).line_height;
-                draw_text_centered(fb, fonts, &UI, &line, r.center().x, y, GRAY06);
+                draw_line_with_more(fb, fonts, &line, r.center().x, y, GRAY06);
             }
             return;
         };
@@ -641,7 +641,7 @@ impl FlashApp {
         if self.store.decks.is_empty() {
             return ("No decks yet", vec![
                 "Copy a .tsv file (front <tab> back)".to_string(),
-                "to Documents, then ⋮ → Import from Documents.".to_string(),
+                "to Documents, then {more} › Import from Documents.".to_string(),
             ]);
         }
         let stats = self.store.stats(now());
@@ -820,21 +820,25 @@ impl FlashApp {
         ];
         let gap = px(28.0);
         let w = (self.rect.width() as i32 - 2 * m - gap) / 2;
-        let h = px(200.0);
         let top = y + px(50.0);
+        let bottom = l.footer.map_or(l.body.max.y - m, |f| f.min.y - px(30.0));
+        let label_h = px(60.0);
+        // The tiles are 200 px tall (Oasis), shorter on a shorter screen (Voyage) so that the
+        // chart below keeps CHART_MIN px for its bars.
+        const CHART_MIN: f32 = 220.0;
+        let room = bottom - label_h - px(CHART_MIN) - px(110.0) - px(40.0) - top;
+        let h = (room / 3 - gap).clamp(px(150.0), px(200.0));
         for (i, (label, value)) in tiles.iter().enumerate() {
             let x = x0 + (i as i32 % 2) * (w + gap);
             let ty = top + (i as i32 / 2) * (h + gap);
             let r = rect![x, ty, x + w, ty + h];
             rounded(fb, &r, px(24.0), WHITE, Some((px(3.0), BLACK)));
-            draw_text(fb, fonts, &SMALL, label, x + px(36.0), ty + px(66.0), Some(w - px(72.0)), GRAY06);
-            draw_text(fb, fonts, &bold(130), value, x + px(36.0), ty + px(158.0), Some(w - px(72.0)), BLACK);
+            draw_text(fb, fonts, &SMALL, label, x + px(36.0), ty + h * px(66.0) / px(200.0), Some(w - px(72.0)), GRAY06);
+            draw_text(fb, fonts, &bold(130), value, x + px(36.0), ty + h * px(158.0) / px(200.0), Some(w - px(72.0)), BLACK);
         }
         // Next 7 days: cards due per day.
         let chart_top = top + 3 * (h + gap) + px(40.0);
         draw_text(fb, fonts, &UI_BOLD, "Due in the next 7 days", x0, chart_top + px(40.0), None, BLACK);
-        let bottom = l.footer.map_or(l.body.max.y - m, |f| f.min.y - px(30.0));
-        let label_h = px(60.0);
         let area = rect![x0, chart_top + px(110.0), self.rect.max.x - m, bottom - label_h];
         let max = s.forecast.iter().copied().max().unwrap_or(0).max(1);
         let bw = area.width() as i32 / 7;
@@ -851,6 +855,26 @@ impl FlashApp {
         }
     }
 
+}
+
+/// A line of UI text centered on `cx`, where `{more}` is drawn as the header's menu icon (the
+/// fonts on the Kindle have no `⋮`: NotoSans lacks U+22EE, and so do the fallback fonts the app
+/// ships, while the emulator loads every fallback font).
+fn draw_line_with_more(fb: &mut dyn Framebuffer, fonts: &mut Fonts, line: &str, cx: i32, base: i32, color: Color) {
+    let Some((before, after)) = line.split_once("{more}") else {
+        draw_text_centered(fb, fonts, &UI, line, cx, base, color);
+        return;
+    };
+    // The icon's dots are narrow: it takes the room of a narrow glyph, not its square.
+    let (icon, room) = (px(46.0), px(20.0));
+    let space = text_width(fonts, &UI, " ");
+    let (wb, wa) = (text_width(fonts, &UI, before.trim_end()), text_width(fonts, &UI, after.trim_start()));
+    let x = cx - (wb + space + room + space + wa) / 2;
+    draw_text(fb, fonts, &UI, before.trim_end(), x, base, None, color);
+    let ix = x + wb + space;
+    let cy = base - metrics(fonts, &UI).cap_height / 2;
+    draw_icon(fb, "more", icon, pt!(ix + room / 2, cy), color);
+    draw_text(fb, fonts, &UI, after.trim_start(), ix + room + space, base, None, color);
 }
 
 /// Draws `text` (paragraphs split at line breaks) centered in `area`, at the largest of

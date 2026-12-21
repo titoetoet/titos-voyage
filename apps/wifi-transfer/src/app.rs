@@ -37,6 +37,11 @@ const DEST_H: f32 = 112.0;
 const LIST_HEAD_H: f32 = 84.0;
 const ROW_H: f32 = 106.0;
 const STOP_H: f32 = 132.0;
+// What a compact hero saves: the laptop → Kindle drawing (170 px below the text) and 56 px of
+// the space between the lines.
+const DRAWING_H: f32 = 226.0;
+// Received files shown at least, else the hero goes without its drawing (the Voyage's 1448 px).
+const MIN_ROWS: i32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hit {
@@ -154,7 +159,7 @@ impl App {
         let r = self.rect;
         let status = r.min.y + px(STATUS_BAR_HEIGHT);
         let header = status + px(HEADER_HEIGHT);
-        let hero = header + px(HERO_H);
+        let hero = header + self.hero_h();
         let destination = hero + px(DEST_H);
         let stop_top = r.max.y - px(MARGIN) - px(STOP_H);
         Regions {
@@ -165,6 +170,18 @@ impl App {
             list: rect![r.min.x, destination, r.max.x, stop_top - px(24.0)],
             stop: rect![r.min.x + px(MARGIN), stop_top, r.max.x - px(MARGIN), stop_top + px(STOP_H)],
         }
+    }
+
+    /// `HERO_H`, less the drawing where the list would then show fewer than `MIN_ROWS` files.
+    fn hero_h(&self) -> i32 {
+        let r = self.rect;
+        let list = r.height() as i32 - px(STATUS_BAR_HEIGHT) - px(HEADER_HEIGHT) - px(HERO_H) - px(DEST_H)
+            - px(MARGIN) - px(STOP_H) - px(24.0);
+        if list - px(LIST_HEAD_H) >= MIN_ROWS * px(ROW_H) { px(HERO_H) } else { px(HERO_H) - px(DRAWING_H) }
+    }
+
+    fn compact(&self) -> bool {
+        self.hero_h() < px(HERO_H)
     }
 
     fn max_rows(&self) -> usize {
@@ -274,7 +291,7 @@ impl App {
         lines(fb, fonts, &text, &mut y);
 
         if let Some((ip, pin)) = online {
-            // The laptop, a dashed arrow, the Kindle.
+            // The laptop, a dashed arrow, the Kindle (`DRAWING_H` with the space around it).
             y += px(36.0);
             let s = px(170.0);
             let arrow = px(140.0);
@@ -282,17 +299,22 @@ impl App {
             let total = 2 * s + arrow + 2 * gap;
             let left = cx - total / 2;
             let icy = y + s / 2;
-            draw_icon(fb, "laptop", s, pt!(left + s / 2, icy), BLACK);
-            App::dashed_arrow(fb, left + s + gap, left + s + gap + arrow, icy, BLACK);
-            draw_icon(fb, "reader", s, pt!(left + total - s / 2, icy), BLACK);
-            y += s + px(64.0);
+            let compact = self.compact();
+            if compact {
+                y += px(64.0);
+            } else {
+                draw_icon(fb, "laptop", s, pt!(left + s / 2, icy), BLACK);
+                App::dashed_arrow(fb, left + s + gap, left + s + gap + arrow, icy, BLACK);
+                draw_icon(fb, "reader", s, pt!(left + total - s / 2, icy), BLACK);
+                y += s + px(64.0);
+            }
             draw_text_centered(fb, fonts, &sans(72), "Open this address in your browser", cx, y, BLACK);
-            y += px(130.0);
+            y += if compact { px(100.0) } else { px(130.0) };
             let address = format!("{}:{}", ip, PORT);
             draw_text_centered(fb, fonts, &bold(180), &address, cx, y, BLACK);
             y += px(8.0);
             lines(fb, fonts, "Use a computer or phone on the same Wi-Fi.", &mut y);
-            y += px(120.0);
+            y += if compact { px(94.0) } else { px(120.0) };
             let label = sans(72);
             let digits = bold(120);
             let gap = px(36.0);
