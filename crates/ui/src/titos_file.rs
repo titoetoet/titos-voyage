@@ -18,7 +18,8 @@
 //! - `[reading]` `button-scheme`, `rotation-lock`, `finished`, `progress-line`, `edge-light`,
 //!   `font-folder`, `font-family`, `font-size`, `min-font-size`, `max-font-size`,
 //!   `text-align`, `margin-width`, `min-margin-width`, `max-margin-width`, `line-height`,
-//!   `ignore-book-css`, `web-links-file`; `[reading.button-hold]` `top`, `bottom`;
+//!   `ignore-book-css`, `web-links-file`, `page-press` (the Voyage's PagePress force: 0, 1 or
+//!   2); `[reading.button-hold]` `top`, `bottom`;
 //!   `[reading.line-breaking]` `hyphen-penalty`, `stretch-tolerance`;
 //!   `[reading.full-refresh]` `every`, `every-dark`, `[reading.full-refresh.kinds.<kind>]`;
 //!   `[reading.touch]` `edge-width`, `corner-width`, `bottom-right-gesture`, `tap-zones`

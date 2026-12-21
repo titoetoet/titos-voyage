@@ -141,6 +141,8 @@ pub struct Settings {
     pub rotation_lock: Option<RotationLock>,
     /// `reading.button-scheme`.
     pub button_scheme: ButtonScheme,
+    /// `reading.page-press`: the Voyage's PagePress force (`kindle::set_page_press`).
+    pub page_press: Option<u8>,
     /// `home.time-format`, `home.date-format`.
     pub time_format: String,
     pub date_format: String,
@@ -522,6 +524,7 @@ impl Default for Settings {
             icons: ::ui::titos_file::DEFAULT_ICON_PACK.to_string(),
             rotation_lock: None,
             button_scheme: ButtonScheme::Natural,
+            page_press: None,
             time_format: "%-I:%M %p".to_string(),
             date_format: "%A, %B %-d, %Y".to_string(),
             intermissions: Intermissions {

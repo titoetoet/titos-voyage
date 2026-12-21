@@ -118,6 +118,11 @@ fn set_int(publisher: &str, prop: &str, value: i64) -> bool {
     run("lipc-set-prop", &["-i", "--", publisher, prop, &value.to_string()]).is_some()
 }
 
+/// The Voyage's PagePress force, right now (`conf::page_press`; Titos sets it again at start).
+pub fn set_page_press(level: u8) -> bool {
+    set_int("com.lab126.deviced", "fsrkeypadPressure", level.min(2) as i64)
+}
+
 fn set_str(publisher: &str, prop: &str, value: &str) -> bool {
     run("lipc-set-prop", &["-s", "--", publisher, prop, value]).is_some()
 }

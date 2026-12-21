@@ -315,6 +315,22 @@ pub fn enable_page_press() {
     });
 }
 
+/// How hard the Voyage's PagePress sensors must be pressed: deviced's `fsrkeypadPressure`, 0
+/// (light), 1 (medium) or 2 (firm), which it writes to the sensors' threshold
+/// (`/sys/devices/platform/fsr_keypad.0/pressure`: 100, 175, 250). Titos' `reading.page-press`,
+/// set again at each start. In the background, as `enable_page_press`.
+pub fn set_page_press(level: u8) {
+    if CURRENT_DEVICE.model != crate::device::Model::KindleVoyage {
+        return;
+    }
+    let level = level.min(2);
+    thread::spawn(move || {
+        if let Err(e) = lipc::set_int("com.lab126.deviced", "fsrkeypadPressure", level as i64) {
+            eprintln!("Can't set the page press force to {}: {:#}.", level, e);
+        }
+    });
+}
+
 fn device_name(path: &str) -> Option<String> {
     let node = path.rsplit('/').next()?;
     fs::read_to_string(format!("/sys/class/input/{}/device/name", node)).ok().map(|n| n.trim().to_string())

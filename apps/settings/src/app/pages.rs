@@ -450,6 +450,18 @@ impl SettingsApp {
                 Action::Open(Page::Ai)),
             nav("globe", "Web pages", Some(format!("{} in pages opened in Full page", adblock)), None, Action::Open(Page::Browser)),
         ];
+        // The Voyage's PagePress sensors: how hard to press them, after the held buttons.
+        if CURRENT_DEVICE.model == ui::device::Model::KindleVoyage {
+            let press = c.page_press();
+            rows.insert(4, choice("page-turn", "Press force",
+                                  Some(match press {
+                                      0 => "PagePress turns the page at a light press",
+                                      2 => "PagePress needs a firm press",
+                                      _ => "PagePress needs a medium press (the Kindle's default)",
+                                  }),
+                                  &[("Light", Action::SetPagePress(0)), ("Medium", Action::SetPagePress(1)),
+                                    ("Firm", Action::SetPagePress(2))], press as usize));
+        }
         // The page buttons' rows: none on the Paperwhite 12.
         if !CURRENT_DEVICE.has_page_turn_buttons() {
             rows.drain(1..4);

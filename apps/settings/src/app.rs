@@ -334,6 +334,7 @@ enum Action {
     SetOrientation(Option<&'static str>),
     SetButtons(bool),
     SetButtonHold(bool, &'static str),
+    SetPagePress(u8),
     SetFinished(bool),
     SetTapZones(bool),
     SetSleep(u32),
@@ -1542,6 +1543,14 @@ impl SettingsApp {
             },
             Action::SetButtonHold(top, action) => {
                 self.conf.set_button_hold(top, action);
+                self.refresh_body(rq);
+            },
+            Action::SetPagePress(level) => {
+                self.conf.set_page_press(level);
+                // Now, to try it here; Titos sets it again at each start.
+                if !sys::set_page_press(level) {
+                    eprintln!("Can't set the page press force to {}.", level);
+                }
                 self.refresh_body(rq);
             },
             Action::SetFinished(closes) => {

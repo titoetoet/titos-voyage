@@ -70,6 +70,10 @@ pub struct Reading {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web_links_file: Option<PathBuf>,
     pub button_hold: ButtonHoldSettings,
+    /// How hard the Voyage's PagePress sensors must be pressed: deviced's `fsrkeypadPressure`,
+    /// 0 (light), 1 (medium, Amazon's default) or 2 (firm). None: left as deviced has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_press: Option<u8>,
     pub line_breaking: ParagraphBreakerSettings,
     pub full_refresh: FullRefresh,
     pub touch: Touch,
@@ -195,6 +199,7 @@ impl From<Settings> for TitosToml {
                 ignore_book_css: r.ignore_document_css,
                 web_links_file: s.external_urls_queue,
                 button_hold: r.button_hold,
+                page_press: s.page_press,
                 line_breaking: r.paragraph_breaker,
                 full_refresh: FullRefresh {
                     every: r.refresh_rate.global.regular,
@@ -256,6 +261,7 @@ impl From<TitosToml> for Settings {
             icons: t.appearance.icons,
             rotation_lock: r.rotation_lock,
             button_scheme: r.button_scheme,
+            page_press: r.page_press,
             time_format: t.home.time_format,
             date_format: t.home.date_format,
             external_urls_queue: r.web_links_file,
@@ -516,5 +522,17 @@ warmth = 16.666666
         assert_eq!(s.libraries.len(), d.libraries.len());
         assert_eq!(s.time_format, d.time_format);
         assert!(s.frontlight);
+    }
+
+    #[test]
+    fn page_press_is_kept() {
+        // Set by the Settings app: Titos must write it back when it saves.
+        let s: Settings = toml::from_str("[reading]\npage-press = 0\n").unwrap();
+        assert_eq!(s.page_press, Some(0));
+        let text = toml::to_string(&s).unwrap();
+        let again: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(again.page_press, Some(0));
+        // Unset: left out, so deviced keeps its own.
+        assert!(!toml::to_string(&Settings::default()).unwrap().contains("page-press"));
     }
 }

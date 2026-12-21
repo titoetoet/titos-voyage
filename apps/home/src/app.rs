@@ -298,6 +298,9 @@ pub fn run() -> Result<(), Error> {
     // The power button is left to `powerd`.
     let inputs = kindle::cached_inputs(INPUTS_CACHE);
     println!("Kindle inputs: {:?}.", inputs);
+    if let Some(level) = context.settings.page_press {
+        kindle::set_page_press(level);
+    }
     let mut paths = Vec::new();
     paths.extend(inputs.touch);
     paths.extend(inputs.buttons);

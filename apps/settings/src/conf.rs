@@ -311,6 +311,16 @@ impl TitosConf {
         self.set(&["reading", "button-hold", button_hold_key(top)], Value::String(action.to_string()));
     }
 
+    /// How hard the Voyage's PagePress sensors must be pressed (`reading.page-press`): 0
+    /// (light), 1 (medium, Amazon's default) or 2 (firm). Titos sets it again at each start.
+    pub fn page_press(&self) -> u8 {
+        self.get(&["reading", "page-press"]).and_then(Value::as_integer).map_or(1, |l| l.clamp(0, 2) as u8)
+    }
+
+    pub fn set_page_press(&mut self, level: u8) {
+        self.set(&["reading", "page-press"], Value::Integer(level.min(2) as i64));
+    }
+
     pub fn set_wifi(&mut self, on: bool) {
         self.set(&["connections", "wifi"], Value::Boolean(on));
     }
