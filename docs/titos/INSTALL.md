@@ -2,12 +2,12 @@
 
 Mục tiêu: người dùng đã jailbreak (có KPM, xem `docs/00-jailbreak.md`) cài Titos mà không cần PC hay
 SSH. Cài xong, Titos tự mở mỗi lần khởi động máy (tắt trong Settings → This Kindle → Open at
-startup); dù bật hay tắt, **Titos** luôn có trong Library để mở bằng tay. Trang hướng dẫn: **https://titoetoet.github.io/titos/**.
+startup); dù bật hay tắt, **Titos** luôn có trong Library để mở bằng tay. Trang hướng dẫn: **https://titoetoet.github.io/titos-voyage/**.
 
 Gõ vào ô tìm kiếm của màn hình chính Amazon, từng dòng:
 
 ```
-;kpm add-repo titoetoet.github.io/titos/kpm.json
+;kpm add-repo titoetoet.github.io/titos-voyage/kpm.json
 ;kpm update
 ;kpm install titos
 ```
@@ -129,9 +129,9 @@ hình tiến trình trên `/mnt/us/custom` luôn cùng phiên bản với Titos.
 
 Chưa kiểm chứng trên Kindle (2026-12-15). Thứ tự thử:
 
-1. **`;kpm add-repo titoetoet.github.io/titos/kpm.json`** rồi `;kpm list-repo`: thấy repo "Titos" là
+1. **`;kpm add-repo titoetoet.github.io/titos-voyage/kpm.json`** rồi `;kpm list-repo`: thấy repo "Titos" là
    URL không scheme dùng được. Không được thì thử qua SSH
-   `/var/local/kmc/bin/kpm add-repo https://titoetoet.github.io/titos/kpm.json` để biết lỗi nằm ở ô
+   `/var/local/kmc/bin/kpm add-repo https://titoetoet.github.io/titos-voyage/kpm.json` để biết lỗi nằm ở ô
    tìm kiếm hay ở chỗ khác.
 2. **Cài thật** trên một máy chưa có Titos (hoặc sau khi chuyển `/var/local/titos` và các app đi chỗ khác):
    bấm Install, xem màn hình (FBInk), Titos có mở không, câu hỏi có hiện không, `titos-install.log`.

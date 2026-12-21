@@ -10,7 +10,7 @@ Calendar…, `/var/local/<app>`), một phiên bản chung. Nhiều máy: §10.
 
 ```sh
 TITOS_RELEASE_NOTES="Một dòng cho người dùng." mise run titos:release   # dist, smoke, apps:dist, tar.gz, ký, latest.json
-mise run titos:publish   # GitHub Releases của titoetoet/titos (TITOS_RELEASE_DEST trong mise.toml; hoặc host:/srv/titos/)
+mise run titos:publish   # GitHub Releases của titoetoet/titos-voyage (TITOS_RELEASE_DEST trong mise.toml; hoặc host:/srv/titos/)
 ```
 
 - Khóa ký: bí mật `~/.config/titos/titos-update.key` (`TITOS_SIGN_KEY` trong `mise.toml`, ngoài

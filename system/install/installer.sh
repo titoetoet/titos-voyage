@@ -21,7 +21,7 @@
 unset IFS
 PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH
 
-RELEASES=${TITOS_RELEASES:-https://github.com/titoetoet/titos/releases/latest/download/}
+RELEASES=${TITOS_RELEASES:-https://github.com/titoetoet/titos-voyage/releases/latest/download/}
 LOCAL=${TITOS_LOCAL:-/var/local}
 US=${TITOS_USERSTORE:-/mnt/us}
 USID=${TITOS_USID:-/proc/usid}

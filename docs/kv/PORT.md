@@ -215,3 +215,18 @@ Titos (Calendar đang chạy) hay các monitor của Amazon (đều ghi log trư
 `umount /keys` thất bại (board icewine không có `/keys`) → `system_monitor` hard-reboot sau 20 s. Đó là firmware
 gốc, không phải Titos. Log của lần chạy trước: dòng `PRINTKBUF` trong `/var/local/log/messages_*.gz` đầu tiên
 sau khi boot.
+
+## 9. Repo riêng, ảnh ext3 cho /var/local nhỏ (2026-12-21)
+
+Voyage phát hành từ repo riêng **`titoetoet/titos-voyage`** (public): `TITOS_RELEASE_DEST`, `update.rs`
+`DEFAULT_URL`, installer, `kpm.json` (Pages) đều trỏ về đó. Lịch sử là lịch sử của `titoetoet/titos` (nên
+số build đi tiếp: b1662 là bản đầu chạy trên Voyage); hai commit đầu của repo trên GitHub (bản sao ở
+`be00742` và kho `.titos-store` trên FAT) được merge vào với `-s ours`: không lấy gì từ chúng.
+
+`/var/local` của Voyage chỉ ~63 MB. Titos và các app nằm trong ảnh ext3 `/mnt/us/titos-voyage/titos.ext3`,
+mount ở `/var/local/titos-store`; `/var/local/<app>` là symlink vào đó (`system/kv/store.sh`). Ảnh được
+mount lúc khởi động bởi khối "titos-voyage store" trong `emergency.sh` của jailbreak (`system/kv/emergency.sh`
+là bản trên máy). Cập nhật và `titos:deploy` giải nén vào `/var/local/titos` như trên Oasis, tức là vào ảnh.
+
+**Chưa có**: installer chưa tự tạo ảnh và thêm khối vào `emergency.sh` trên một Voyage mới — làm tay
+theo `store.sh create` / `store.sh mount`, rồi chép khối kia.

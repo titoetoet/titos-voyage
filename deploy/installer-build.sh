@@ -1,7 +1,7 @@
 #! /bin/sh
 # Build Titos' KPM repository and its page (docs/titos/INSTALL.md) into target/site/ (or $1),
 # published to GitHub Pages by .github/workflows/pages.yml (`mise run installer:build` to look):
-#   kpm.json        the repository: ;kpm add-repo titoetoet.github.io/titos/kpm.json
+#   kpm.json        the repository: ;kpm add-repo titoetoet.github.io/titos-voyage/kpm.json
 #   titos_….kpkg    the package "titos" (system/install/kpm/ and Titos.sh): ;kpm install titos
 #   Titos.sh        the Library entry and installer, also for a copy over USB
 #   index.html      how to install, for people
@@ -37,7 +37,7 @@ sh -n "$OUT/Titos.sh"
 
 VERSION=$TITOS_SITE_VERSION
 if [ -z "$VERSION" ]; then
-	M=$(curl -fsSL --max-time 20 https://github.com/titoetoet/titos/releases/latest/download/latest.json 2> /dev/null) || M=
+	M=$(curl -fsSL --max-time 20 https://github.com/titoetoet/titos-voyage/releases/latest/download/latest.json 2> /dev/null) || M=
 	if [ -n "$M" ]; then
 		VERSION=$(printf '%s' "$M" | python3 -I -c 'import json,sys; m=json.load(sys.stdin); print("Version %s (build %s): %s" % (m["version"], m["build"], m.get("notes", "")))') || VERSION=
 	fi
@@ -76,7 +76,7 @@ with tarfile.open(os.path.join(out, name), "w:gz", compresslevel=9) as t:
         with open(os.path.join(pkg, item), "rb") as f:
             t.addfile(ti, f)
 repo = {"manifest_version": 2, "id": "titos", "name": "Titos",
-        "description": "Titos, a reader for jailbroken Kindles (github.com/titoetoet/titos)",
+        "description": "Titos, a reader for jailbroken Kindles (github.com/titoetoet/titos-voyage)",
         "packages": {"titos": {"artifacts": [{"url": name, "version": version, "dependencies": [],
                                               "supported_platforms": platforms}], **info}}}
 with open(os.path.join(out, "kpm.json"), "w") as f:

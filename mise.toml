@@ -32,9 +32,9 @@ KINDLE_GLIBC = "2.19"
 KINDLE_TARGET = "arm-unknown-linux-gnueabihf"
 # Khóa bí mật ký bản phát hành Titos (titos:release), ngoài repo; khóa công khai: deploy/titos-update.pub.
 TITOS_SIGN_KEY = "{{env.HOME}}/.config/titos/titos-update.key"
-# Nơi titos:publish đẩy bản phát hành; Kindle đọc https://github.com/titoetoet/titos/releases/latest/download/
+# Nơi titos:publish đẩy bản phát hành; Kindle đọc https://github.com/titoetoet/titos-voyage/releases/latest/download/
 # (update::DEFAULT_URL).
-TITOS_RELEASE_DEST = "github:titoetoet/titos"
+TITOS_RELEASE_DEST = "github:titoetoet/titos-voyage"
 # Bản Plato để lấy thư viện armhf dựng sẵn (FreeType, HarfBuzz…) và mẫu gạch nối.
 PLATO_VERSION = "0.9.45"
 

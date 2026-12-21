@@ -1,5 +1,5 @@
 # Titos' KPM repository and install page on GitHub Pages (docs/titos/INSTALL.md):
-# https://titoetoet.github.io/titos/ (kpm.json, the titos package, Titos.sh, index.html). Built by
+# https://titoetoet.github.io/titos-voyage/ (kpm.json, the titos package, Titos.sh, index.html). Built by
 # deploy/installer-build.sh from system/install/.
 #
 # Once, in the repository's Settings → Pages: Source = GitHub Actions.

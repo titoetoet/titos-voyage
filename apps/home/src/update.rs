@@ -69,7 +69,7 @@ pub struct UpdateSettings {
 }
 
 /// Where Titos' releases are published (`mise run titos:publish`, TITOS_RELEASE_DEST in mise.toml).
-pub const DEFAULT_URL: &str = "https://github.com/titoetoet/titos/releases/latest/download/";
+pub const DEFAULT_URL: &str = "https://github.com/titoetoet/titos-voyage/releases/latest/download/";
 
 impl Default for UpdateSettings {
     fn default() -> Self {

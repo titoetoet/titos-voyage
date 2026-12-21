@@ -68,12 +68,12 @@ reading. Sudoku is for when you've finished a book and aren't ready to start the
   the Paperwhite 12 and, not yet tried on one, the Voyage ([docs/kv/PORT.md](docs/kv/PORT.md)).
   On any other Kindle it doesn't start.
 - To install it on the Kindle, type in the home screen's search bar, one line at a time:
-  `;kpm add-repo titoetoet.github.io/titos/kpm.json`, `;kpm update`, `;kpm install titos`. It
+  `;kpm add-repo titoetoet.github.io/titos-voyage/kpm.json`, `;kpm update`, `;kpm install titos`. It
   installs by itself, then asks whether Titos should open each time the Kindle starts. Either way,
-  **Titos** is in the Library to open it (https://titoetoet.github.io/titos/,
+  **Titos** is in the Library to open it (https://titoetoet.github.io/titos-voyage/,
   [docs/titos/INSTALL.md](docs/titos/INSTALL.md)).
 - It's a personal project. I use it every day, but things still break now and then.
-- Builds are on the [Releases](https://github.com/titoetoet/titos/releases) page. Once Titos is on
+- Builds are on the [Releases](https://github.com/titoetoet/titos-voyage/releases) page. Once Titos is on
   the Kindle, it updates itself from there (Settings → This Kindle → Software update), and you
   can go back to the previous version if a new one misbehaves.
 - Building it yourself: see [docs/titos/KINDLE.md](docs/titos/KINDLE.md). How to use it:
