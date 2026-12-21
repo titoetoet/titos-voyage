@@ -11,14 +11,14 @@ KOReader `frontend/device/input.lua` (rotation_map mặc định), koreader-base
 |---|---|---|---|
 | SoC | i.MX7D "Zelda", Cortex-A7 | i.MX6 SoloLite "Wario" (codename Icewine), **Cortex-A9** | build soft-float nền Cortex-A9 (mục 2) |
 | Firmware cuối | 5.18.2, hard-float | **5.13.6, soft-float** | dùng chung bản soft-float với Oasis 2 (gói `oasis2`) |
-| Màn hình | 1264×1680, 300 dpi | 1072×1448, 300 dpi (Carta) | `dims` = (1072, 1448); Titos vẽ theo framebuffer thật |
+| Màn hình | 1264×1680, 300 dpi | 1072×1448, 300 dpi (Carta); panel **nằm ngang**: dọc là `rotate` **3** (đo trên máy, mục 8) | `dims` = (1072, 1448); `startup_rotation()` = 3; Titos vẽ theo framebuffer thật |
 | EPDC | `mxcfb_update_data_zelda` (88 byte) | `mxcfb_update_data` gốc (**72 byte**), số waveform cũ | `update_kindle_wario` trong `kindle_fb/kindle.rs` |
 | Waveform | GLR16 = 4, GC16 = 2, A2 = 6 | **REAGL = 8**, GC16 = 2, GC16_FAST = 3, A2 = 4, DU = 1, GL16_INV = 0xB | lật trang REAGL + FULL; GUI GC16_FAST; đêm: GL16_INV |
 | Cờ | REGAL 0x8000, Y4 0x4000 | 0x8000 là **dither Y4** (không phải REAGL) | không gửi cờ riêng của Zelda; không dither phần cứng |
 | Chờ update | `MXCFB_WAIT_FOR_UPDATE_COMPLETE` 0x2F | như vậy (Carta: `mxcfb_update_marker_data`) | không đổi |
-| Touch | cyttsp5 | `/dev/input/event1` theo KOReader | quét capability; bỏ fallback đường dẫn i.MX7 |
+| Touch | cyttsp5 | `/dev/input/event1` (`cyttsp4_mt`), toạ độ theo màn dọc upright (0–1071 × 0–1447) | quét capability; bỏ fallback đường dẫn i.MX7; mirror/swap tính theo rotation canonical |
 | Nút lật trang | 104 tới / 109 lùi (nút trên = tới) | **PagePress** hai bên viền: **104 lùi / 109 tới** | `Device::page_forward_key()` |
-| Xoay | đảo nút khi xoay 2, 3 | đảo khi xoay **1, 2** (rotation_map mặc định của KOReader) | `should_invert_buttons` |
+| Xoay | dọc = `rotate` 0; đảo nút khi xoay 2, 3 | dọc = `rotate` **3**; đảo khi xoay canonical **1, 2** (rotation_map mặc định của KOReader) | `to_canonical`/`from_canonical`; `should_invert_buttons` |
 | PagePress khi framework dừng | — | tắt theo framework | bật lại qua lipc `com.lab126.deviced fsrkeypad*Enable = 1` (như KOReader) |
 | Gia tốc kế | bma2x2 | **không có** | `has_gyroscope()` = false |
 | Đèn | trắng + ấm | **chỉ trắng** `max77696-bl`; lipc 0 **không tắt** | ẩn ấm; ở mức 0 ghi thêm `brightness` = 0 vào sysfs (như KOReader) |
@@ -84,13 +84,15 @@ và với máy lạ:
    có lẽ là Linux 3.0.35, dưới mức tối thiểu 3.2 mà Rust std chính thức hỗ trợ; std có đường lui cho các
    syscall mới nên nhiều khả năng vẫn chạy, nhưng chưa ai thử — Titos chết ngay lúc mở thì xem `info.log` trước).
 3. Sao lưu: `tools/backup-emmc.sh <host>`.
-4. Cài, rồi kiểm tra: chạm 4 góc đúng vị trí (giả định touch theo framebuffer dọc như Oasis — **chưa kiểm**),
-   PagePress hai bên (vạch = tới, chấm = lùi), lật trang không bóng mờ (REAGL), chế độ tối, đèn về 0 tắt hẳn,
-   ngủ/thức, pin.
+4. Cài, rồi kiểm tra: chạm 4 góc đúng vị trí (đã kiểm 2026-12-21, mục 8), PagePress hai bên (vạch = tới,
+   chấm = lùi), lật trang không bóng mờ (REAGL), chế độ tối, đèn về 0 tắt hẳn, ngủ/thức, pin.
 
 ## 5. Emulator
 
-`TITOS_MODEL=kv mise run titos:emulator` để xem giao diện như Voyage (không thanh ấm, không tự xoay).
+`TITOS_MODEL=kv mise run titos:emulator` để xem giao diện như Voyage (không thanh ấm, không tự xoay). Emulator
+bắt đầu ở `startup_rotation()` (3 trên Voyage); lệnh script `rotate N` nhận rotation **canonical** (0 = dọc).
+Emulator nạp mọi font trong `assets/fonts/fallback`, còn gói trên máy chỉ có font `FALLBACK` của từng app: ký tự
+hiện được trên emulator có thể ra ô vuông trên máy (đã gặp ở Flashcards, mục 8).
 
 ## 6. Rà soát lần cuối (2026-12-20, sau khi gộp với các sửa lỗi của ba máy kia)
 
@@ -121,7 +123,7 @@ và với máy lạ:
 Đã xem trên emulator (`TITOS_MODEL=kv`, 1072×1448): màn hình chính, trang sách, thanh công cụ, thẻ Light
 (chỉ đèn trắng). Ô tự xoay ẩn (không gia tốc kế); khoá cảm ứng có (mở bằng giữ hai PagePress).
 
-**Vẫn phải kiểm trên máy thật** (mục 4): toạ độ cảm ứng (không đảo trục?), các cold spot có đúng chỗ PagePress
+**Vẫn phải kiểm trên máy thật** (mục 4; phần lớn đã kiểm, xem mục 8): toạ độ cảm ứng (không đảo trục?), các cold spot có đúng chỗ PagePress
 không, PagePress tới/lùi, `custom-mode.sh` trên FW 5.13.6 (danh sách job đo trên Oasis 3 FW 5.18.2), glibc của
 FW 5.13.6 (build dùng glibc 2.19), định dạng `battery_capacity`, kmc/`emergency.sh` của jailbreak Voyage.
 
@@ -134,3 +136,82 @@ FW 5.13.6 (build dùng glibc 2.19), định dạng `battery_capacity`, kmc/`emer
 - **Kernel**: thêm vào danh sách kiểm ở mục 4.
 - **Oasis 2**: bản soft-float giờ build cho Cortex-A9 (mục 2), nên Oasis 2 cũng nhận binary mới: thử lại trên
   Oasis 2 sau bản phát hành này.
+
+## 8. Xoay, layout và kiểm trên máy thật (2026-12-21)
+
+Đo trên Voyage FW 5.13.6 (kernel 3.0.35-lab126, glibc 2.20: Titos chạy được), commit `34de2367`.
+
+### Panel nằm ngang: dọc là `rotate` 3
+
+`/sys/class/graphics/fb0/rotate` = **3** khi cầm dọc (1072×1448, stride 1088); `rotate` 0 là 1448×1072 nằm ngang
+(stride 1472). Touch (`cyttsp4_mt`, `event1`) báo toạ độ theo màn dọc upright, 0–1071 × 0–1447. Code cũ coi 0 là
+dọc như Oasis: `ui::app::start_rotation` đưa mọi app về 0, nên app mở ra nằm ngang (Calendar ở 1448×1072).
+
+Quy ước giờ:
+
+- `display.rotation`, `fb.rotation()`, `set_rotation(n)`, `EntryId::Rotate(n)`, `RotateScreen(n)` vẫn là giá trị
+  **thô** của framebuffer, như sysfs `rotate`.
+- Mọi phép kiểm dọc/ngang, đảo nút, mirror/swap trục đi qua **canonical** (0 = dọc upright):
+  `Device::to_canonical`/`from_canonical`, `orientation`, `should_swap_axes`, `should_mirror_axes`,
+  `should_invert_buttons`. Phép tính tương đối (`(r + 1) % 4`, cử chỉ xoay) không cần đổi: Voyage chỉ lệch một hằng.
+- `ui::app`: `start_rotation` trả dọc upright theo máy; `may_turn`/`rotation_allowed`/`auto_rotation` xét theo
+  máy; thoát khi đang ngang thì trả về dọc upright (không phải `0`). Home khởi động qua `start_rotation`.
+- Chỉ số gia tốc kế (canonical) đổi sang rotation thiết bị bằng `from_canonical` (`crates/platform/src/input.rs`).
+
+### Script
+
+| Gì | Ở đâu |
+|---|---|
+| Thanh tiến trình: hướng theo model (canonical); bộ ảnh Voyage `kv-*.png` 1072×1448 / 1448×1072 sinh bởi `tools/progress-screens.py`; thiếu ảnh của máy thì không vẽ | `system/progress.sh`, `system/progress/layout.sh` |
+| `progress.sh end refresh`: FW 5.13.6 **không có `xrefresh`** (cũng không có fbink trên PATH). Chụp phần fb0 đang hiện lúc `begin` (`/var/run/custom-mode/progress.under`, ~1,6 MB, xoá khi Titos vẽ đè), chép lại + `eips -s`; không có ảnh hoặc máy đã xoay thì mở lại Home qua `appmgrd` | `system/progress.sh` |
+| `custom-mode.sh off`: về dọc upright (`fb_upright`) trước khi trả màn hình cho UI Amazon; Voyage không có job `kppmainapp` → chờ sự kiện `framework_ready` mới trong syslog (trước: chờ đủ 120 s rồi báo chưa xong) | `system/custom-mode.sh` |
+| `kindle-model.sh` chép vào `/mnt/us/custom/` cho `progress.sh`, `custom-mode.sh` | `system/scripts/kindle-setup.sh` |
+| Màn hình USB drive: dọc/ngang và toạ độ chạm theo canonical | `system/scripts/usb-ssh.sh` |
+| `mise kindle:install` trên kv/koa2: sửa `kpm.db` trên PC (sqlite3 trên máy không đọc bảng STRICT) | `mise.toml` |
+
+### Layout 1072×1448 / 1448×1072
+
+Ảnh Oasis trước/sau giống từng pixel, trừ ba chỗ cùng lỗi có sẵn trên Oasis: Thư viện ngang, Notes tìm kiếm ngang,
+thanh Activity.
+
+| App | Lỗi trên Voyage | Sửa |
+|---|---|---|
+| Home Classic | hai kệ, bìa còn 99×132 | bìa < 200 px thì một kệ "Recently added" |
+| Thư viện | dải Recently Added chiếm chỗ, lưới 8 cột; ngang: bìa bị thanh dưới che | ẩn dải khi phần dưới < 700 px (dọc) / 350 px (ngang); lưới thu bìa |
+| Chip lọc | "Favorites 0" đè "Recent ▾" | nút sắp xếp thu thành icon, chỉ chip đang chọn giữ số |
+| Dashboard, Wibu (ngang) | hàng cuối bị bóp | hàng cố định co theo tỉ lệ (`home_layout.rs`) |
+| Màn ngủ `clock:` | mất vòng Today's reading, Pinned notes | `intermission.rs` |
+| Applications (ngang) | bảng đè thanh trạng thái (11 app) | đỉnh dưới thanh trạng thái, thêm cột (6×2) rồi mới thu hàng |
+| Thanh Activity | lộ mặt trăng ảnh nền, 7 vạch khi chưa đọc | phủ kín, không vạch khi cả tuần chưa đọc |
+| Bộ chọn ngày giờ | ~1150 px cố định, ngang tràn màn hình (cả Oasis) | hai cột khi ngang (`crates/ui/src/picker.rs`) |
+| Calendar | tháng 6 tuần cắt hàng cuối | `month_sizes()`: trích 1 dòng, hàng 84–108 px |
+| Settings | trang chính tách 2 trang; tiêu đề trơ cuối trang; Layout preview đẩy nút sang trang 2; làn đèn ấm trên máy không có đèn ấm | thu dòng link tới 75 %; ngắt trang theo chiều cao thật; phác hoạ ≤ 40 %; làn ấm theo `has_natural_light()` |
+| File Manager | lưới 2 hàng thừa 330 px; "Rename" tràn nút | thêm hàng; bỏ icon khi nút hẹp |
+| Wi-Fi Transfer | chỉ hiện 1 file nhận | hero gọn lại |
+| Notes (ngang, tìm kiếm) | thẻ dưới bàn phím | thẻ thấp lại |
+| Calculator | không còn dòng lịch sử | phím 135 → ~106 px |
+| Flashcards | biểu đồ 7 ngày cao 0 px; "then □ □ Import" trên máy (NotoSans không có ⋮ →) | ô thống kê 150–200 px, biểu đồ ≥ 220 px; vẽ icon menu, dùng › |
+| Audiobooks | hàng play/skip bị nút che; chấm của bìa chữ tràn | bìa 580 → 348 px; chấm theo cỡ bìa |
+
+Sudoku, Rescue: không lỗi (Rescue còn 9 px ở hàng cuối).
+
+### Kiểm trên máy (2026-12-21, chạm và phím giả lập)
+
+Đạt: Home và 8 app mở dọc `rotate` 3, chạm 4 góc; PagePress dọc 109 tới / 104 lùi; thoát app trả `rotate` 3;
+sách xoay ngang `rotate` 0, chạm đúng, thoát sách về dọc; UI Amazon ở `rotate` 3; kill Titos lúc ngang → Home Amazon
+dọc; `custom-mode.sh off` (framework ready ~34 s); `progress.sh begin titos` ở `rotate` 3 và 0, `end refresh` trả
+lại UI Amazon nguyên vẹn; màn hình USB drive ở hai hướng.
+
+**Chưa kiểm**: PagePress bấm tay (nhất là khi ngang); drive mode thật (ảnh `titos.ext3` đang mount thì script từ
+chối); lưới Applications ngang trên máy (Home luôn mở dọc; chỉ thấy trên emulator).
+
+Lưu ý khi deploy: `titos:dist` không gồm các app — app sửa sau thì `<app>:deploy` riêng.
+
+### Reboot 03:44 (2026-12-21)
+
+Tắt máy theo thứ tự (`shutdown:begin:level=6`), không phải crash; không daemon nào ghi là đã yêu cầu, không phải
+Titos (Calendar đang chạy) hay các monitor của Amazon (đều ghi log trước khi reboot). Chưa rõ nguồn; không lặp lại
+(6 giờ sau vẫn chạy). Mọi lần tắt máy trên Voyage đều thành reboot "bẩn": `filesystems_keys` post-stop
+`umount /keys` thất bại (board icewine không có `/keys`) → `system_monitor` hard-reboot sau 20 s. Đó là firmware
+gốc, không phải Titos. Log của lần chạy trước: dòng `PRINTKBUF` trong `/var/local/log/messages_*.gz` đầu tiên
+sau khi boot.
