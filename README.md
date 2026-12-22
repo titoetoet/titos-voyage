@@ -71,9 +71,9 @@ reading. Sudoku is for when you've finished a book and aren't ready to start the
 - It's for the Kindle Voyage (firmware 5.13.6), jailbroken ([docs/kv/PORT.md](docs/kv/PORT.md)). On
   any other Kindle the installer stops and changes nothing.
 - The Voyage's system storage (`/var/local`, 63 MB) is too small for Titos, which lives in an ext3
-  image on the drive instead. **The installer doesn't make that image yet**: on a Voyage that never
-  had Titos it stops for lack of room, and Titos is set up from a computer over SSH
-  ([docs/kv/PORT.md](docs/kv/PORT.md) §9).
+  image on the drive instead (`titos-voyage/`, 320 MB, made by the installer: don't delete it).
+  While it's in use, the USB cable charges the Kindle but doesn't show it as a drive: books go over
+  with Wi-Fi Transfer. The installer has only been tested on a PC so far, not yet on a new Voyage.
 - To install it on the Kindle, type in the home screen's search bar, one line at a time:
   `;kpm add-repo titoetoet.github.io/titos-voyage/kpm.json`, `;kpm update`, `;kpm install titos`. It
   installs by itself and opens each time the Kindle starts (Settings → This Kindle → Open at startup).

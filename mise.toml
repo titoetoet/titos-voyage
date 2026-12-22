@@ -683,7 +683,7 @@ run = 'tools/probe-kindle.sh "$KINDLE_HOST" "$usage_mode"'
 [tasks.lint]
 description = "shellcheck các script shell, actionlint các workflow"
 run = [
-  "shellcheck -s sh -S warning system/*.sh system/applications/*.sh system/apps/*.sh system/scripts/*.sh system/scriptlets/*.sh system/kual/tito/bin/*.sh system/install/kpm/*.sh deploy/[!k]*.sh deploy/kindle-[!c]*.sh deploy/koa2-*.sh apps/*/run-emulator.sh apps/*/contrib/*.sh apps/home/build.sh apps/home/dist.sh",
+  "shellcheck -s sh -S warning system/*.sh system/applications/*.sh system/apps/*.sh system/scripts/*.sh system/kv/*.sh system/scriptlets/*.sh system/kual/tito/bin/*.sh system/install/kpm/*.sh deploy/[!k]*.sh deploy/kindle-[!c]*.sh deploy/koa2-*.sh apps/*/run-emulator.sh apps/*/contrib/*.sh apps/home/build.sh apps/home/dist.sh",
   # Báo nhầm: biến chỉ dùng trong chuỗi mà `check` eval, hay ở script nạp file đó (SC2034, layout.sh);
   # "$out[…]" là tùy chọn của vips (SC1087).
   "shellcheck -s sh -S warning -e SC1087,SC2034 system/install/*.sh system/progress/*.sh system/scripts/usb-drive/*.sh tools/*.sh",

@@ -228,8 +228,13 @@ mount ở `/var/local/titos-store`; `/var/local/<app>` là symlink vào đó (`s
 mount lúc khởi động bởi khối "titos-voyage store" trong `emergency.sh` của jailbreak (`system/kv/emergency.sh`
 là bản trên máy). Cập nhật và `titos:deploy` giải nén vào `/var/local/titos` như trên Oasis, tức là vào ảnh.
 
-**Chưa có**: installer chưa tự tạo ảnh và thêm khối vào `emergency.sh` trên một Voyage mới — làm tay
-theo `store.sh create` / `store.sh mount`, rồi chép khối kia.
+Installer tự tạo ảnh trên một Voyage mới (2026-12-22): `store.sh create`, `mount`, cài, rồi `store.sh hook` chép
+`store.sh` vào `titos-voyage/` và đặt khối vào `emergency.sh`. Mỗi bản cập nhật và `titos:deploy` chạy lại `hook`
+(`kindle-setup.sh`), nên khối và `store.sh` trên máy luôn là của bản đang cài. `purge` chạy `store.sh remove`: xoá
+ảnh khi trong đó không còn file nào, và trả cáp USB về ổ đĩa.
+
+**Chưa thử trên máy**: tạo ảnh bằng `mke2fs` của installer trên Voyage mới (thời gian ghi 320 MB), khởi động lại sau
+đó, và `purge`. Test trên PC thay `mount`/`umount` bằng thư mục.
 
 
 ## 10. Đồng bộ với bản Oasis (2026-12-22)
@@ -243,10 +248,10 @@ git không báo gì ở đó. Lần này phải thêm cho Voyage:
 
 - `installer.sh`: "Open at startup" bật sẵn (bên kia: máy lạ thì coi như Paperwhite, để tắt).
 - `installer.sh purge` (file `TITOS_UNINSTALL`): `/var/local/<app>` là symlink vào ảnh ext3, nên dọn nội dung
-  trong ảnh chứ không chỉ xoá link. Ảnh (`titos-voyage/`) và khối "titos-voyage store" thì còn lại, xoá tay.
+  trong ảnh chứ không chỉ xoá link, rồi bỏ luôn ảnh (§9).
 - `system/kv/emergency.sh`: khối store chỉ mở Titos khi khối "titos autostart" còn trong file, tức là khi "Open at
-  startup" bật (Settings → This Kindle, mới). **Bản trên máy phải chép lại bằng tay**; chưa chép thì công tắc
-  đó không tắt được Titos lúc khởi động.
+  startup" bật (Settings → This Kindle, mới). Bản trên máy được thay khi cập nhật
+  (`store.sh hook`, §9).
 - File Manager: không cho xoá, đổi tên, chuyển `titos-voyage` (ảnh chứa Titos và ghi chú).
 - `titos-package.sh`: kiểm tra lệnh Cortex-A9 (`deploy/elf-cpu.py`) trên gói `oasis2`, chuyển từ
   `titos-release.sh` sang.

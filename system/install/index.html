@@ -33,7 +33,7 @@ press Enter (wait for each to finish):</p>
 <pre class="cmd">;kpm add-repo titoetoet.github.io/titos-voyage/kpm.json</pre>
 <pre class="cmd">;kpm update</pre>
 <pre class="cmd">;kpm install titos</pre>
-<p>Titos then installs by itself (a minute or two; the screen shows the steps) and opens. From
+<p>Titos then installs by itself (a few minutes; the screen shows the steps) and opens. From
 then on it opens each time the Kindle starts.</p>
 <p>Afterwards, <b>Titos</b> is in your Library: tap it to open Titos (or type
 <code>;kpm launch titos</code>). Settings &rarr; This Kindle &rarr; <b>Open at startup</b>
@@ -46,11 +46,11 @@ without <code>https://</code> (the search bar drops the colon).</p>
   <li>Your Kindle is <b>jailbroken</b>, with KPM (<code>;kpm install jobman</code> works).</li>
   <li>It is a <b>Kindle Voyage</b> (firmware 5.13.6). On another Kindle the installer stops and
     changes nothing.</li>
-  <li>Titos' storage is set up. The Voyage's own system storage is too small for Titos, and this
-    installer <b>doesn't prepare it yet</b>: on a Voyage that never had Titos it stops for lack of
-    room. For now that is done from a computer, over SSH
-    (<a href="https://github.com/titoetoet/titos-voyage/blob/main/docs/kv/PORT.md">docs/kv/PORT.md</a>, §9).</li>
-  <li>About 100 MB free.</li>
+  <li>Once Titos is installed, <b>the USB cable only charges</b>: the Kindle no longer shows up as a
+    drive on a computer. Books go over with Titos' Wi-Fi Transfer. Uninstalling Titos brings the
+    drive back.</li>
+  <li>About 400 MB free. The Voyage's own system storage is too small for Titos, so the installer
+    makes a 320 MB file for it on the drive, in the folder <code>titos-voyage</code>. Don't delete it.</li>
 </ul>
 
 <h2>Without the search bar: from a computer</h2>

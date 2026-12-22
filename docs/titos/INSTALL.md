@@ -1,7 +1,7 @@
 # Cài Titos ngay trên Kindle (KPM)
 
 > Repo này chỉ phát hành và cài cho **Kindle Voyage** (2026-12-22). Installer từ chối mọi máy khác. Trên một
-> Voyage chưa có Titos, installer còn dừng vì thiếu chỗ: nó chưa tự tạo ảnh ext3 (`docs/kv/PORT.md` §9).
+> Voyage chưa có Titos, installer tự tạo ảnh ext3 (`docs/kv/PORT.md` §9); mới thử trên PC, chưa thử trên máy.
 
 Mục tiêu: người dùng đã jailbreak (có KPM, xem `docs/00-jailbreak.md`) cài Titos mà không cần PC hay
 SSH. Cài xong, Titos tự mở mỗi lần khởi động máy (tắt trong Settings → This Kindle → Open at
@@ -41,6 +41,9 @@ installer.sh:
     --proto =https --proto-redir =https; URL gói trong manifest không phải https thì từ chối)
   kiểm tra chỗ trống trên /mnt/us (gói) và /var/local (giải nén)
   tải gói → /mnt/us/.titos-install (tiếp tục được), kiểm tra size + sha256
+  /var/local không đủ chỗ (Voyage nào cũng vậy): lấy scripts/kv/store.sh từ gói ra trước, tạo
+    /mnt/us/titos-voyage/titos.ext3 (320 MB), mount ở /var/local/titos-store; lỗi sau đó thì umount
+    (cáp USB lại là ổ đĩa), ảnh giữ cho lần thử sau; cài xong mới đặt khối vào emergency.sh (store.sh hook)
   giải nén vào /var/local/.titos-install, kiểm tra build trong titos/VERSION
   cài từng thư mục bằng kindle-install.sh của chính gói (titos trước, rồi các app)
   post-update.sh → kindle-setup.sh: /mnt/us/custom

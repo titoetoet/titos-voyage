@@ -10,6 +10,10 @@
 #   store.sh mount [S]   mount (fsck trước nếu cần) và đặt symlink; đã mount thì thôi.
 #                        S: chờ tối đa S giây nếu /mnt/us đang ở chế độ USB drive
 #   store.sh umount      gỡ ra (Titos phải đang tắt): để chế độ USB drive dùng được
+#   store.sh hook        (cài và mỗi bản cập nhật, scripts/kindle-setup.sh) chép store.sh này vào
+#                        /mnt/us/titos-voyage và đặt khối "titos-voyage store" vào /mnt/us/emergency.sh
+#                        (từ emergency.sh cạnh script): mount ảnh lúc khởi động
+#   store.sh remove      (installer.sh purge) bỏ hẳn: chỉ khi trong ảnh không còn file nào
 #   store.sh status
 #
 # Ảnh mở từ /mnt/base-us (vfat), không qua lớp FUSE /mnt/us.
@@ -21,11 +25,15 @@
 # gửi một usbPlugOut giả để nó đổi ngay. `umount` trả cáp về ổ đĩa cho lần cắm sau.
 # usb-ssh.sh (Titos) cũng từ chối chế độ drive lúc một file trên /mnt/us đang mount (pinned).
 
-export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
-IMG=/mnt/base-us/titos-voyage/titos.ext3
-MP=/var/local/titos-store
+# TITOS_*: tools/test-installer.sh chuyển các đường dẫn đi chỗ khác, và thay mount, umount…
+export PATH="${TITOS_STORE_BIN:+$TITOS_STORE_BIN:}/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+LOCAL=${TITOS_LOCAL:-/var/local}
+US=${TITOS_USERSTORE:-/mnt/us}
+IMG=${TITOS_BASE_US:-/mnt/base-us}/titos-voyage/titos.ext3
+MP=$LOCAL/titos-store
+EMERGENCY=${TITOS_EMERGENCY:-$US/emergency.sh}
 # /var/local (ext3): log ghi qua /mnt/us (FUSE) mất khi máy tự khởi động lại.
-LOG=/var/local/titos-store.log
+LOG=$LOCAL/titos-store.log
 APPS="titos notes calendar settings calculator sudoku file-manager flashcards wifi-transfer audiobooks .titos-install"
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
@@ -57,24 +65,83 @@ usb_mode() {
 
 links() {
 	for a in $APPS; do
-		if [ -L "/var/local/$a" ]; then
-			[ "$(readlink "/var/local/$a")" = "titos-store/$a" ] || ln -sfn "titos-store/$a" "/var/local/$a"
-		elif [ -e "/var/local/$a" ]; then
-			log "/var/local/$a is a real folder, left as it is"
+		if [ -L "$LOCAL/$a" ]; then
+			[ "$(readlink "$LOCAL/$a")" = "titos-store/$a" ] || ln -sfn "titos-store/$a" "$LOCAL/$a"
+		elif [ -e "$LOCAL/$a" ]; then
+			log "$LOCAL/$a is a real folder, left as it is"
 		else
-			ln -s "titos-store/$a" "/var/local/$a"
+			ln -s "titos-store/$a" "$LOCAL/$a"
 		fi
 	done
 }
 
+# emergency.sh không có khối của store, ra stdout.
+without_block() {
+	awk '/^# >>> titos-voyage store/ { skip = 1 } !skip { print } /^# <<< titos-voyage store/ { skip = 0 }' "$EMERGENCY"
+}
+
+# Thay một lần: KMC có thể đọc file này bất cứ lúc nào. Không đổi gì thì không ghi.
+write_emergency() {
+	cat > "$EMERGENCY.new" || { rm -f "$EMERGENCY.new"; return 1; }
+	if cmp -s "$EMERGENCY.new" "$EMERGENCY"; then rm -f "$EMERGENCY.new"; else mv -f "$EMERGENCY.new" "$EMERGENCY"; fi
+}
+
+hook() {
+	here=$(cd "$(dirname "$0")" && pwd)
+	block=$(sed -n '/^# >>> titos-voyage store/,/^# <<< titos-voyage store/p' "$here/emergency.sh" 2> /dev/null)
+	[ -n "$block" ] || { echo "No store block in $here/emergency.sh" >&2; return 1; }
+	dir=$US/titos-voyage
+	if ! cmp -s "$here/store.sh" "$dir/store.sh"; then
+		mkdir -p "$dir" && cp "$here/store.sh" "$dir/store.sh.new" && mv -f "$dir/store.sh.new" "$dir/store.sh" || return 1
+	fi
+	# Đã có khối: thay tại chỗ. Chưa có: ngay sau shebang, trước mọi `exit` của người khác.
+	if [ ! -f "$EMERGENCY" ]; then
+		printf '#!/bin/sh\n%s\n' "$block" | write_emergency
+	elif grep -q '^# >>> titos-voyage store' "$EMERGENCY" && grep -q '^# <<< titos-voyage store' "$EMERGENCY"; then
+		{ sed '/^# >>> titos-voyage store/,$d' "$EMERGENCY"; printf '%s\n' "$block"
+			sed '1,/^# <<< titos-voyage store/d' "$EMERGENCY"; } | write_emergency
+	elif head -n 1 "$EMERGENCY" | grep -q '^#!'; then
+		{ head -n 1 "$EMERGENCY"; printf '%s\n' "$block"; tail -n +2 "$EMERGENCY"; } | write_emergency
+	else
+		{ printf '%s\n' "$block"; cat "$EMERGENCY"; } | write_emergency
+	fi || return 1
+	sync
+}
+
+# Chỉ xoá ảnh khi đang mount (thấy được bên trong) và không còn file nào của ai.
+remove() {
+	mountpoint -q "$MP" || { echo "The store isn't mounted: left as it is"; return 1; }
+	left=$(find "$MP/" ! -type d | head -n 1)
+	[ -z "$left" ] || { echo "The store isn't empty ($left): left as it is"; return 1; }
+	sh "$0" umount || return 1
+	rm -f "$IMG"
+	rm -f "$US/titos-voyage/store.sh"
+	rmdir "$US/titos-voyage" 2> /dev/null
+	if [ -f "$EMERGENCY" ]; then
+		without_block | write_emergency
+		grep -qv -e '^#!' -e '^[[:space:]]*$' "$EMERGENCY" || rm -f "$EMERGENCY"
+	fi
+	for a in $APPS; do
+		[ -L "$LOCAL/$a" ] && [ "$(readlink "$LOCAL/$a")" = "titos-store/$a" ] && rm -f "$LOCAL/$a"
+	done
+	rmdir "$MP" 2> /dev/null
+	rm -f "$LOCAL/titos-store.sh" "$LOG"
+	sync
+	return 0
+}
+
 case $1 in
+	hook) hook ;;
+	remove) remove ;;
 	create)
 		[ -e "$IMG" ] && { echo "$IMG already exists"; exit 1; }
 		mb=${2:-320}
 		mkdir -p "${IMG%/*}"
-		dd if=/dev/zero of="$IMG.part" bs=1048576 count="$mb" 2>> "$LOG" || exit 1
-		mke2fs -q -F -j -L titos -m 0 "$IMG.part" >> "$LOG" 2>&1 || exit 1
-		mv "$IMG.part" "$IMG" && sync
+		# Hỏng (hết chỗ…): không để lại file dở. Có $IMG là có một ảnh đã xong.
+		dd if=/dev/zero of="$IMG.part" bs=1048576 count="$mb" 2>> "$LOG" &&
+			mke2fs -q -F -j -L titos -m 0 "$IMG.part" >> "$LOG" 2>&1 &&
+			sync && mv "$IMG.part" "$IMG" || { log "create failed"; rm -f "$IMG.part"; exit 1; }
+		sync
 		log "created $IMG ($mb MB)"
 		;;
 	mount)
@@ -116,5 +183,5 @@ case $1 in
 		mountpoint -q "$MP" && echo mounted || echo "not mounted"
 		df -k "$MP" 2> /dev/null | tail -n 1
 		;;
-	*) echo "Usage: $0 create [MB] | mount | umount | status" >&2; exit 2 ;;
+	*) echo "Usage: $0 create [MB] | mount | umount | hook | remove | status" >&2; exit 2 ;;
 esac

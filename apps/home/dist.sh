@@ -76,6 +76,9 @@ cp "$ROOT/system/applications/titos.sh" dist/scripts/kindle/titos-launcher.sh
 # "Titos" in the Library (kindle-setup.sh), with the install page's icon in its header.
 sed "s|@ICON@|data:image/png;base64,$(base64 -w 0 "$ROOT/system/install/icon.png")|" \
 	"$ROOT/system/library-titos.sh" > dist/scripts/kindle/library-titos.sh
+# The Voyage's ext3 store (system/kv/): the installer makes it, kindle-setup.sh keeps it this version's.
+mkdir -p dist/scripts/kv
+cp "$ROOT/system/kv/store.sh" "$ROOT/system/kv/emergency.sh" dist/scripts/kv/
 # "<version> <build> <commit>", for the scripts on the Kindle.
 echo "$TITOS_VERSION $TITOS_BUILD $TITOS_GIT" > dist/VERSION
 

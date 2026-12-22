@@ -11,6 +11,7 @@
 # - /mnt/us/Applications/Titos/titos.sh and its local kpm package: ;kpm launch titos, if kpm is there
 # - /mnt/us/documents/Titos.sh: "Titos" in the Library, the way back from the Amazon UI, once
 #   (deleted, it stays deleted), and not when there's one already (the install page's)
+# - the Voyage's ext3 store: /mnt/us/titos-voyage/store.sh and its block in /mnt/us/emergency.sh
 # It doesn't turn opening at startup on or off: that's autostart.sh, asked for.
 APP=${1:-/var/local/titos}
 KIT=$APP/scripts/kindle
@@ -54,6 +55,10 @@ if [ ! -e "$MARK" ] && [ -f "$KIT/library-titos.sh" ] && [ -d "$US/documents" ];
 		put "$KIT/library-titos.sh" "$US/documents/Titos.sh" || ok=1
 	fi
 	[ $ok = 0 ] && : > "$MARK"
+fi
+# Voyage, with Titos in the ext3 store: its script and its block in emergency.sh, this version's.
+if [ -L "$APP" ] && [ -f "$APP/scripts/kv/store.sh" ]; then
+	sh "$APP/scripts/kv/store.sh" hook || ok=1
 fi
 sync
 exit $ok

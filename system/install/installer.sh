@@ -14,7 +14,8 @@
 #                             `run` does when a file named TITOS_UNINSTALL is on the drive
 #
 # Never leaves half a Titos: everything is checked (the Kindle, the room, the download's size and
-# sha256, its build) before anything is installed, each folder is installed whole by the
+# sha256, its build) before anything is installed (but the ext3 store, made for it and kept for
+# the next try), each folder is installed whole by the
 # release's own kindle-install.sh, and a failure takes away the folders this run created.
 # What went wrong is on the screen, in "Titos install - error.txt" in the Library, and in
 # /mnt/us/titos-install.log.
@@ -98,12 +99,64 @@ fail() {
 	exit 1
 }
 
+# Takes a folder of Titos' in /var/local away; exit status 1: something of it is left. On the
+# Voyage it is a link into the ext3 store (system/kv/store.sh): what the folder holds goes, not
+# just the link (the store's next mount would put that back, and Titos with it); the empty folder
+# and its link stay, for the next install.
+take_away() {
+	if [ -L "$1" ]; then
+		rm -rf "${1:?}"/* "$1"/.[!.]* "$1"/..?*
+		[ -z "$(ls -A "$1/" 2> /dev/null)" ]
+	else
+		rm -rf "${1:?}"
+		! [ -e "$1" ]
+	fi
+}
+
+# A folder in /var/local, made if it isn't there: the one in the store when it is a link into it.
+make_dir() {
+	if [ -L "$1" ] && ! [ -e "$1" ]; then
+		mkdir -p "${1%/*}/$(readlink "$1")"
+	else
+		mkdir -p "$1"
+	fi
+}
+
+# --- The ext3 store. The Voyage's /var/local has some 20 MB free, Titos takes 57: Titos and its
+# apps go in an ext3 image on the drive, mounted at /var/local/titos-store, /var/local/<app>
+# links into it (the release's scripts/kv/store.sh; docs/kv/PORT.md §9). Made here, once.
+STORE=$LOCAL/titos-store
+STORE_IMG=$US/titos-voyage/titos.ext3
+STORE_MB=${TITOS_STORE_MB:-320}
+STORE_KIT=$STATE/titos-store-kit
+# This run mounted it: taken off again if the install fails (mounted, the cable is no drive).
+STORE_MOUNTED=
+make_store() {
+	rm -rf "$STORE_KIT"
+	mkdir -p "$STORE_KIT" || fail "Can't write to $STATE."
+	"$GZIP_BIN" -dc "$PKG" | "$TAR" -C "$STORE_KIT" -xf - titos/scripts/kv/store.sh titos/scripts/kv/emergency.sh 2>> "$LOG"
+	STORE_SH=$STORE_KIT/titos/scripts/kv/store.sh
+	[ -f "$STORE_SH" ] || fail "The latest release can't be installed on a Voyage that never had Titos." "It's older than this installer: try again after the next release."
+	if ! [ -f "$STORE_IMG" ]; then
+		say "Making room for Titos on the drive ($STORE_MB MB, a few minutes)…"
+		sh "$STORE_SH" create "$STORE_MB" >> "$LOG" 2>&1 || fail "Titos' storage couldn't be made on the drive." "Details: titos-install.log, and titos-store.log in $LOCAL."
+	fi
+	[ "$(sh "$STORE_SH" status 2> /dev/null | head -n 1)" = mounted ] || STORE_MOUNTED=1
+	sh "$STORE_SH" mount >> "$LOG" 2>&1 || fail "Titos' storage couldn't be opened." "Restart the Kindle, then tap \"Titos\" in the Library to try again."
+	need=$((UNPACKED + MARGIN))
+	have=$(free_kb "$STORE")
+	[ "${have:-0}" -ge "$need" ] || fail "Not enough room in Titos' storage: $((need / 1024)) MB are needed, $((${have:-0} / 1024)) MB are free."
+}
+
 CREATED=""
 cleanup() {
-	rm -rf "$STAGE"
+	take_away "$STAGE"
 	# Folders this run created and didn't finish: gone, so the next try starts clean.
-	for d in $CREATED; do rm -rf "${LOCAL:?}/$d"; done
+	for d in $CREATED; do take_away "$LOCAL/$d"; done
 	CREATED=""
+	[ -n "$STORE_MOUNTED" ] && sh "$STORE_SH" umount >> "$LOG" 2>&1
+	STORE_MOUNTED=
+	rm -rf "$STORE_KIT"
 	rm -rf "$LOCK"
 }
 
@@ -125,6 +178,14 @@ platform() {
 	esac
 	[ -e "$LIB/ld-linux-armhf.so.3" ] && [ ! -e "$LIB/ld-linux.so.3" ] && return 1
 	echo oasis2
+}
+
+# The store is there but not mounted (tapped before the boot had, or it failed then): mounted, so
+# that a Titos in it is found, not downloaded again.
+wake_store() {
+	if [ -L "$TITOS" ] && ! [ -e "$TITOS" ] && [ -f "$STORE_IMG" ] && [ -f "$US/titos-voyage/store.sh" ]; then
+		sh "$US/titos-voyage/store.sh" mount >> "$LOG" 2>&1
+	fi
 }
 
 installed() {
@@ -196,6 +257,7 @@ install() {
 
 	PLATFORM=$(platform) || fail "This Kindle isn't one Titos runs on." "This Titos is for the Kindle Voyage only."
 
+	wake_store
 	if installed; then
 		# Already there (the KPM package upgraded, the Library indexed Titos.sh again): newer
 		# versions come through Titos' own Software update. Only what lives on /mnt/us is
@@ -237,12 +299,15 @@ install() {
 	esac
 	log "Titos $VERSION build $BUILD, $PLATFORM: $URL ($SIZE bytes, $UNPACKED KB unpacked)"
 
-	need=$((SIZE / 1024 + MARGIN))
-	have=$(free_kb "$US")
-	[ "${have:-0}" -ge "$need" ] || fail "Not enough room on the Kindle: $((need / 1024)) MB are needed, $((${have:-0} / 1024)) MB are free." "Remove a few books, then try again."
+	# In the store: always, on a real Voyage.
+	in_store=
 	need=$((UNPACKED + MARGIN))
 	have=$(free_kb "$LOCAL")
-	[ "${have:-0}" -ge "$need" ] || fail "Not enough room in $LOCAL: $((need / 1024)) MB are needed, $((${have:-0} / 1024)) MB are free."
+	if [ -L "$TITOS" ] || [ -f "$STORE_IMG" ] || [ "${have:-0}" -lt "$need" ]; then in_store=1; fi
+	need=$((SIZE / 1024 + MARGIN))
+	[ -z "$in_store" ] || [ -f "$STORE_IMG" ] || need=$((need + STORE_MB * 1024))
+	have=$(free_kb "$US")
+	[ "${have:-0}" -ge "$need" ] || fail "Not enough room on the Kindle: $((need / 1024)) MB are needed, $((${have:-0} / 1024)) MB are free." "Remove a few books, then try again."
 
 	PKG=$DOWNLOADS/titos-$BUILD-$PLATFORM.tar.gz
 	# Another build's leftovers.
@@ -273,9 +338,10 @@ install() {
 		mv -f "$PKG.part" "$PKG"
 	fi
 
+	[ -z "$in_store" ] || make_store
 	say "Unpacking…"
-	rm -rf "$STAGE"
-	mkdir -p "$STAGE" || fail "Can't write to $LOCAL."
+	take_away "$STAGE"
+	make_dir "$STAGE" || fail "Can't write to $LOCAL."
 	gzip -dc "$PKG" | tar -C "$STAGE" -xf - 2>> "$LOG" || fail "The package didn't unpack." "Is there room in $LOCAL?"
 	read -r _ got_build _ < "$STAGE/titos/VERSION" 2> /dev/null
 	[ "$got_build" = "$BUILD" ] || fail "The package isn't the release it says (build ${got_build:-?}, not $BUILD)."
@@ -292,7 +358,10 @@ install() {
 		[ -d "$f" ] && dirs="$dirs $d"
 	done
 	for d in $dirs; do
-		[ -e "$LOCAL/$d" ] || CREATED="$CREATED $d"
+		if ! [ -e "$LOCAL/$d" ]; then
+			CREATED="$CREATED $d"
+			make_dir "$LOCAL/$d" || fail "Can't write to $LOCAL."
+		fi
 		merge=""
 		[ "$d" = titos ] && merge=apps
 		# shellcheck disable=SC2086 # merge: one word or none
@@ -303,8 +372,15 @@ install() {
 	# What deploy and update do afterwards, with kindle-setup.sh: /mnt/us/custom, the kpm launcher.
 	sh "$TITOS/scripts/post-update.sh" "$TITOS" >> "$LOG" 2>&1 || fail "Setting Titos up on the drive failed." "Details: titos-install.log."
 	installed || fail "Titos isn't whole after installing." "Details: titos-install.log."
+	if [ -n "$in_store" ]; then
+		# Mounted at each start from now on; without it, no Titos after a restart.
+		sh "$STORE_SH" hook >> "$LOG" 2>&1 || fail "Setting Titos' storage up for the next start failed." "Details: titos-install.log."
+	fi
 	CREATED=""
-	rm -rf "$STAGE" "$DOWNLOADS"
+	STORE_MOUNTED=
+	rm -rf "$STORE_KIT"
+	take_away "$STAGE"
+	rm -rf "$DOWNLOADS"
 	rm -f "$ERROR_TXT"
 	sync
 
@@ -323,6 +399,7 @@ run() {
 		purge
 		return
 	fi
+	wake_store
 	if installed; then
 		# As system/applications/titos.sh: the Library's launcher returns first.
 		sleep 2
@@ -392,20 +469,6 @@ purge_stop() {
 purge_asked_done() {
 	[ -e "$UNINSTALL_FLAG" ] || return 0
 	rm -f "$UNINSTALL_FLAG" 2> /dev/null || rmdir "$UNINSTALL_FLAG" 2> /dev/null
-}
-
-# Takes a folder of Titos' in /var/local away; exit status 1: something of it is left. On the
-# Voyage it is a link into the ext3 store (system/kv/store.sh): what the folder holds goes, not
-# just the link (the store's next mount would put that back, and Titos with it); the empty folder
-# and its link stay, for the next install.
-take_away() {
-	if [ -L "$1" ]; then
-		rm -rf "${1:?}"/* "$1"/.[!.]* "$1"/..?*
-		[ -z "$(ls -A "$1/" 2> /dev/null)" ]
-	else
-		rm -rf "${1:?}"
-		! [ -e "$1" ]
-	fi
 }
 
 # The apps that came with Titos: the names of their folders beside Titos' (scripts/app-conf/ of
@@ -515,6 +578,9 @@ purge() {
 
 	say "Removing…"
 	apps=$(purge_apps)
+	# The store's script, kept for the end: it goes with Titos' folder.
+	rm -f "$STATE/titos-store.sh"
+	if [ -L "$TITOS" ] && [ -f "$TITOS/scripts/kv/store.sh" ]; then cp "$TITOS/scripts/kv/store.sh" "$STATE/titos-store.sh"; fi
 	# On /mnt/us: the apps' launchers for the Amazon UI, then Titos' own and what it keeps in custom/.
 	for id in $apps; do
 		kpm=$(sed -n 's/^KPM="\{0,1\}\([A-Za-z0-9 _-]*\)"\{0,1\} *$/\1/p' "$TITOS/scripts/app-conf/$id.conf" 2> /dev/null | head -n 1)
@@ -565,6 +631,12 @@ purge() {
 		DATA=
 		purge_stop "These folders in $LOCAL couldn't be removed:$left." "Restart the Kindle, then try again."
 	fi
+	# The empty store: unmounted, its image and its block in emergency.sh gone, the cable a drive
+	# again. Kept if anything else is in it.
+	if [ -f "$STATE/titos-store.sh" ]; then
+		sh "$STATE/titos-store.sh" remove >> "$LOG" 2>&1 || log "The store stays."
+		rm -f "$STATE/titos-store.sh"
+	fi
 
 	{
 		echo "Titos was removed from this Kindle."
@@ -576,7 +648,7 @@ purge() {
 			echo "There were no notes or settings to save."
 		fi
 		echo "The books, their highlights and positions, and the flashcards on the drive were not touched."
-		[ -L "$TITOS" ] && echo "Titos' storage, the folder titos-voyage on the drive, is empty now but still there (docs/kv/PORT.md)."
+		[ -L "$TITOS" ] && echo "Titos' storage, the folder titos-voyage on the drive, is still there (docs/kv/PORT.md)."
 		echo
 		echo "You can delete this page."
 	} > "$UNINSTALL_TXT.new" 2> /dev/null && mv -f "$UNINSTALL_TXT.new" "$UNINSTALL_TXT"

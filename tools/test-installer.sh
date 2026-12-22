@@ -40,7 +40,8 @@ echo 'echo settings' > "$PKGSRC/titos/apps/settings.sh"
 printf '#! /bin/sh\n' > "$PKGSRC/settings/settings"
 cp "$ROOT/deploy/kindle-install.sh" "$ROOT/system/scripts/post-update.sh" "$ROOT/system/scripts/kindle-setup.sh" \
 	"$ROOT/system/scripts/autostart.sh" "$ROOT/system/scripts/kindle-model.sh" "$PKGSRC/titos/scripts/"
-mkdir -p "$PKGSRC/titos/scripts/kindle/progress"
+mkdir -p "$PKGSRC/titos/scripts/kindle/progress" "$PKGSRC/titos/scripts/kv"
+cp "$ROOT/system/kv/store.sh" "$ROOT/system/kv/emergency.sh" "$PKGSRC/titos/scripts/kv/"
 cp "$ROOT/system/custom-mode.sh" "$ROOT/system/kaf-holder.lua" "$ROOT/system/progress.sh" "$ROOT/system/kpm-app.sh" \
 	"$ROOT/system/upstart/titos.conf" "$PKGSRC/titos/scripts/kindle/"
 cp "$ROOT/system/progress/layout.sh" "$PKGSRC/titos/scripts/kindle/progress/"
@@ -616,6 +617,101 @@ check "Voyage, purge: no longer opens at startup, the store's block kept, said i
 purge
 check "Voyage, purge again: nothing to do" '[ $status = 0 ] && [ -L "$L/titos" ]'
 unset TITOS_LOOP_LOCK
+
+# A Voyage as it comes: 20 MB free in /var/local, no store. The installer makes it (a real ext3
+# image, small); `mount` puts a folder in its place, no root here.
+SBIN=$WORK/sbin
+mkdir -p "$SBIN"
+cat > "$SBIN/mount" <<- 'EOF2'
+	#! /bin/sh
+	[ -e "$FAKE/mount-fails" ] && exit 1
+	for mp in "$@"; do :; done
+	mkdir -p "$FAKE/fs/lost+found" && rmdir "$mp" && ln -s "$FAKE/fs" "$mp"
+EOF2
+printf '#! /bin/sh\nrm "$1" && mkdir "$1"\n' > "$SBIN/umount"
+printf '#! /bin/sh\nfor mp in "$@"; do :; done\n[ -L "$mp" ]\n' > "$SBIN/mountpoint"
+printf '#! /bin/sh\necho "$*" >> "$FAKE/lipc"\n' > "$SBIN/lipc-set-prop"
+cp "$SBIN/lipc-set-prop" "$SBIN/lipc-send-event"
+printf '#! /bin/sh\ntail -n 1 "$FAKE/lipc" 2> /dev/null | sed "s/.* //"\n' > "$SBIN/lipc-get-prop"
+# Room: /var/local $K/room KB, the drive $K/drive KB, the store plenty.
+cat > "$SBIN/df" <<- 'EOF2'
+	#! /bin/sh
+	for p in "$@"; do :; done
+	case $p in */titos-store) r=300000 ;; */us) r=$(cat "$FAKE/drive") ;; *) r=$(cat "$FAKE/room") ;; esac
+	printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nfake 0 0 %s 0%% /\n' "$r"
+EOF2
+chmod +x "$SBIN"/*
+fresh() {
+	kindle B013050000000000
+	L=$K/var/local
+	export FAKE=$K TITOS_STORE_BIN=$SBIN TITOS_BASE_US=$K/us TITOS_STORE_MB=8 TITOS_DF=$SBIN/df TITOS_LOOP_LOCK=$K/loop.lock
+	echo 5000 > "$K/room"
+	echo 900000 > "$K/drive"
+	printf '#!/bin/sh\necho theirs\nexit 0\n' > "$K/us/emergency.sh"
+	PBIN=$K/bin
+	mkdir -p "$PBIN"
+	printf '#! /bin/sh\necho "lab126_gui start/running"\n' > "$PBIN/initctl"
+	chmod +x "$PBIN/initctl"
+}
+no_store() { ! [ -L "$L/titos-store" ] && ! [ -e "$L/titos" ] && ! grep -q "titos-voyage store" "$K/us/emergency.sh"; }
+
+fresh
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+IMG=$K/us/titos-voyage/titos.ext3
+check "New Voyage: the store made (ext3, clean), Titos and its apps in it" '[ -f "$IMG" ] && e2fsck -fn "$IMG" > /dev/null 2>&1 && ! [ -e "$IMG.part" ] && [ -L "$L/titos" ] && [ -x "$K/fs/titos/titos" ] && [ -f "$K/fs/settings/settings" ] && [ -f "$K/fs/notes/notes" ]'
+check "New Voyage: nothing of it in /var/local itself, nothing left behind" '[ -z "$(find "$L" -mindepth 1 -maxdepth 1 -type d)" ] && [ -z "$(ls -A "$K/fs/.titos-install")" ] && ! [ -e "$K/state/titos-store-kit" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
+check "New Voyage: mounted at each start, Titos opened, before the exit of someone else's lines" 'cmp -s "$K/us/titos-voyage/store.sh" "$ROOT/system/kv/store.sh" && sh "$L/titos/scripts/autostart.sh" status > /dev/null && [ "$(grep -c "^# >>> titos-voyage store" "$K/us/emergency.sh")" = 1 ] && [ "$(grep -n "^# <<< titos-voyage store" "$K/us/emergency.sh" | cut -d : -f 1)" -lt "$(grep -n "^exit 0" "$K/us/emergency.sh" | cut -d : -f 1)" ] && sh -n "$K/us/emergency.sh"'
+check "New Voyage: the cable is no drive while the store is mounted" 'grep -q "useUsbForNetwork 1" "$K/lipc"'
+cp "$K/us/emergency.sh" "$K/emergency.before"
+sh "$L/titos/scripts/kindle-setup.sh" "$L/titos" > /dev/null 2>&1
+check "kindle-setup.sh again (an update): emergency.sh as it was" 'cmp -s "$K/us/emergency.sh" "$K/emergency.before"'
+# An older block (copied by hand) and script: this version's after an update.
+sed -i 's/^.*# Only with "Open at startup".*$/	# older/' "$K/us/emergency.sh"
+echo '# older' >> "$K/us/titos-voyage/store.sh"
+sh "$L/titos/scripts/kindle-setup.sh" "$L/titos" > /dev/null 2>&1
+check "kindle-setup.sh over an older block and store.sh: this version's, the rest untouched" '! grep -q "# older" "$K/us/emergency.sh" "$K/us/titos-voyage/store.sh" && grep -q "echo theirs" "$K/us/emergency.sh" && sh "$L/titos/scripts/autostart.sh" status > /dev/null'
+# Tapped before the store is mounted: found in it, nothing downloaded.
+"$SBIN/umount" "$L/titos-store"
+touch "$K/fs/titos/mark"
+TITOS_RELEASES=https://127.0.0.1:1/ sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Store there but not mounted: mounted, Titos found, not downloaded again" '[ -L "$L/titos-store" ] && [ -f "$L/titos/mark" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
+mkdir -p "$L/notes/data"
+echo "a note" > "$L/notes/data/a.md"
+purge
+check "New Voyage, purge: the data saved, the store and its links gone, the cable a drive again" '[ $status = 0 ] && tar -tzf "$DATA" | grep -qx var/local/notes/data/a.md && ! [ -e "$K/us/titos-voyage" ] && [ -z "$(find "$L" -mindepth 1)" ] && tail -n 1 "$K/lipc" | grep -q "useUsbForNetwork 0" && [ "$(cat "$K/us/emergency.sh")" = "$(printf "#!/bin/sh\necho theirs\nexit 0")" ]'
+
+# Someone else's file in the store: the store stays.
+fresh
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+echo theirs > "$K/fs/theirs"
+purge
+check "purge with something else in the store: Titos gone, the store kept, said" '[ $status = 0 ] && [ -f "$K/fs/theirs" ] && [ -f "$K/us/titos-voyage/titos.ext3" ] && [ -z "$(ls -A "$K/fs/titos")" ] && grep -q titos-voyage "$K/us/documents/Titos - uninstall.txt"'
+
+fresh
+echo 12000 > "$K/drive"
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "New Voyage, no room on the drive for the store: refused before anything is made" 'no_store && ! [ -e "$K/us/titos-voyage" ] && grep -q "Not enough room" "$K/us/documents/Titos install - error.txt"'
+fresh
+: > "$K/mount-fails"
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "New Voyage, the store doesn't mount: stopped, nothing at startup, the image kept" 'no_store && [ -f "$K/us/titos-voyage/titos.ext3" ] && grep -q "couldn.t be opened" "$K/us/documents/Titos install - error.txt"'
+rm "$K/mount-fails"
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "… tried again: installed in that image" '[ -x "$K/fs/titos/titos" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
+# Failing after the store is mounted: unmounted, the cable a drive again.
+fresh
+printf '#! /bin/sh\nfor p in "$@"; do :; done\ncase $p in */titos-store) echo x; echo "f 0 0 10 0%% /" ;; *) exec "%s" "$@" ;; esac\n' "$SBIN/df" > "$K/df"
+chmod +x "$K/df"
+TITOS_DF=$K/df sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "New Voyage, failing with the store mounted: unmounted, the cable a drive again" 'no_store && tail -n 1 "$K/lipc" | grep -q "useUsbForNetwork 0" && grep -q "Not enough room in Titos. storage" "$K/us/documents/Titos install - error.txt"'
+# mke2fs failing: no half image that the next try would take for a whole one.
+fresh
+printf '#! /bin/sh\nexit 1\n' > "$SBIN/mke2fs"
+chmod +x "$SBIN/mke2fs"
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+rm "$SBIN/mke2fs"
+check "New Voyage, the store can't be made: stopped, no half image" 'no_store && ! ls "$K/us/titos-voyage" | grep -q ext3 && grep -q "couldn.t be made" "$K/us/documents/Titos install - error.txt"'
+unset FAKE TITOS_STORE_BIN TITOS_BASE_US TITOS_STORE_MB TITOS_DF TITOS_LOOP_LOCK
 
 # What the purge saves from /var/local: what Settings' backup saves from there.
 sed -n '/^# SAVED-BEGIN/,/^# SAVED-END/p' "$INSTALLER" | sed -e '/^#/d' -e 's/^SAVED="//' -e 's/"$//' | sort > "$WORK/saved.installer"
