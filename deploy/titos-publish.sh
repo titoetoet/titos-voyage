@@ -19,9 +19,15 @@ OUT=${TITOS_RELEASE_OUT:-$ROOT/target/titos-release}
 DEST=$TITOS_RELEASE_DEST
 
 [ -n "$DEST" ] || { echo "TITOS_RELEASE_DEST: github:OWNER/REPO or an rsync destination." >&2; exit 1; }
-# One package per platform (oasis3, oasis2), all of the same build (titos-release.sh).
+# One package: `oasis2`, the soft-float build, the name the Voyages already installed ask for.
 set -- "$OUT"/titos-*.tar.gz
-[ -f "$1" ] || { echo "No release in $OUT: mise run titos:release." >&2; exit 1; }
+[ -f "$1" ] || { echo "No release in $OUT: MISE_ENV=kv mise run titos:release." >&2; exit 1; }
+for p in "$@"; do
+	case $p in
+		*-oasis2.tar.gz) ;;
+		*) echo "${p##*/} isn't the Voyage's package (oasis2), the only one released here." >&2; exit 1 ;;
+	esac
+done
 PKG=$1
 MANIFEST=$OUT/latest.json
 [ -f "$MANIFEST" ] || MANIFEST=$OUT/beta.json
@@ -45,9 +51,10 @@ import json, re, sys
 commits = {json.load(open(p[:-len(".tar.gz")] + ".json")).get("commit", "") for p in sys.argv[1:]}
 c = commits.pop() if len(commits) == 1 else ""
 print(c if re.fullmatch("[0-9a-f]{40}", c) else "")' "$@" 2> /dev/null) || COMMIT=
-echo "Platforms: $(python3 -I -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["packages"]))' "$MANIFEST")"
+PLATFORMS=$(python3 -I -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["packages"]))' "$MANIFEST")
+[ "$PLATFORMS" = oasis2 ] || { echo "$MANIFEST names other packages than the Voyage's (oasis2): $PLATFORMS." >&2; exit 1; }
 
-# titos-0.1.0-b1234-oasis3.tar.gz → v0.1.0-b1234
+# titos-0.1.0-b1234-oasis2.tar.gz → v0.1.0-b1234
 TAG=v$(basename "$PKG" | sed 's/^titos-\(.*-b[0-9]*\)-.*$/\1/')
 
 # The published manifest, as the Kindles read it.

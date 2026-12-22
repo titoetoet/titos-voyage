@@ -50,7 +50,7 @@ git reset -q --hard HEAD~1
 # The remote-tracking branch is stale too: only a fetch can tell.
 git update-ref refs/remotes/origin/main HEAD
 expect "behind main, not fetched: refused" 1 "1 commits behind, 0 ahead" deploy/release-guard.sh
-expect "behind main: titos-release.sh refuses" 1 "isn't origin/main" env TITOS_SIGN_KEY="$ROOT/deploy/titos-update.pub" deploy/titos-release.sh
+expect "behind main: titos-release.sh refuses" 1 "isn't origin/main" env KINDLE_TARGET=armv7-unknown-linux-gnueabi TITOS_SIGN_KEY="$ROOT/deploy/titos-update.pub" deploy/titos-release.sh
 expect "no key: titos-release.sh refuses" 1 "no minisign secret key" deploy/titos-release.sh
 expect "behind main, TITOS_RELEASE_DIRTY=1: goes on" 0 "Not for a release" env TITOS_RELEASE_DIRTY=1 deploy/release-guard.sh
 git remote set-url origin "$WORK/gone.git"
@@ -72,12 +72,11 @@ export TITOS_RELEASE_OUT=$O
 release() { # BUILD: a finished release of it in $O
 	rm -rf "$O"
 	mkdir "$O"
-	for p in oasis2 oasis3; do
-		echo "$p" > "$O/titos-0.1.0-b$1-$p.tar.gz"
-		echo sig > "$O/titos-0.1.0-b$1-$p.tar.gz.minisig"
-		echo "{\"trial\": false, \"commit\": \"${2:-0123456789abcdef0123456789abcdef01234567}\"}" > "$O/titos-0.1.0-b$1-$p.json"
-	done
-	echo "{\"build\": $1, \"packages\": {\"oasis2\": {}, \"oasis3\": {}}}" > "$O/latest.json"
+	p=oasis2
+	echo "$p" > "$O/titos-0.1.0-b$1-$p.tar.gz"
+	echo sig > "$O/titos-0.1.0-b$1-$p.tar.gz.minisig"
+	echo "{\"trial\": false, \"commit\": \"${2:-0123456789abcdef0123456789abcdef01234567}\"}" > "$O/titos-0.1.0-b$1-$p.json"
+	echo "{\"build\": $1, \"packages\": {\"oasis2\": {}}}" > "$O/latest.json"
 }
 published() { echo "{\"version\": \"0.1.0\", \"build\": $1}" > "$WORK/published.json"; }
 export TITOS_PUBLISHED_MANIFEST=$WORK/published.json
@@ -121,8 +120,11 @@ rm -f "$WORK/gh.log"
 release 1664 main
 expect "packages that don't say their commit: refused" 1 "don't say which commit" env TITOS_PUBLISH_FIRST=1 deploy/titos-publish.sh
 release 1664
-sed -i 's/0123/abcd/' "$O/titos-0.1.0-b1664-oasis2.json"
-expect "packages of two commits: refused" 1 "don't say which commit" env TITOS_PUBLISH_FIRST=1 deploy/titos-publish.sh
+echo '{"build": 1664, "packages": {"oasis2": {}, "oasis3": {}}}' > "$O/latest.json"
+expect "a manifest with another Kindle's package: refused" 1 "other packages than the Voyage's" env TITOS_PUBLISH_FIRST=1 deploy/titos-publish.sh
+release 1664
+for x in tar.gz tar.gz.minisig json; do cp "$O/titos-0.1.0-b1664-oasis2.$x" "$O/titos-0.1.0-b1664-oasis3.$x"; done
+expect "another Kindle's package: refused" 1 "isn't the Voyage's package" env TITOS_PUBLISH_FIRST=1 deploy/titos-publish.sh
 no_gh "packages without one commit"
 release 1664
 
@@ -211,7 +213,7 @@ expect "… nothing built into it, nothing packaged" 0 "" sh -c '[ -z "$(ls -A "
 rm target
 expect "package, without a key" 0 "Packaged Titos 0.1.0 build 1700" deploy/titos-package.sh
 expect "… not signed, no manifest" 0 "" sh -c '[ -f "$1.tar.gz" ] && [ -f "$1.json" ] && ! [ -e "$1.tar.gz.minisig" ] && ! [ -e "${1%/*}/latest.json" ]' - "$O/$A"
-expect "… not published either" 1 "Missing the" deploy/titos-publish.sh
+expect "… not published either" 1 "isn't the Voyage's package" deploy/titos-publish.sh
 expect "… Titos and the app in it, not the Kindle's settings" 0 "titos/apps/notes.sh" sh -c '
 	tar -tzf "$1" | tee "$1.list"; grep -qx notes/notes "$1.list" && ! grep -q titos.toml "$1.list"; s=$?; rm "$1.list"; exit $s' - "$O/$A.tar.gz"
 expect "sign without a key: refused" 1 "TITOS_SIGN_KEY" deploy/titos-sign.sh
@@ -244,27 +246,35 @@ export LLVM_OBJDUMP=$WORK/bin/objdump
 expect "soft-float, instructions the Voyage doesn't have: refused" 1 "a Cortex-A9 (Kindle Voyage) does not have" \
 	env KINDLE_TARGET=armv7-unknown-linux-gnueabi deploy/titos-package.sh
 rm "$WORK/fma"
-expect "the other platform, same build (titos-release.sh)" 0 "for: oasis2 oasis3" env KINDLE_TARGET=armv7-unknown-linux-gnueabi deploy/titos-release.sh
-expect "… both in the manifest" 0 "['oasis2', 'oasis3']" json "$O/latest.json" 'list(m["packages"])'
+expect "titos-release.sh for another Kindle: refused" 1 "for the Voyage only" env KINDLE_TARGET=arm-unknown-linux-gnueabihf deploy/titos-release.sh
+expect "both platforms, same build (titos-sign.sh)" 0 "for: oasis2 oasis3" sh -c 'KINDLE_TARGET=armv7-unknown-linux-gnueabi deploy/titos-package.sh && deploy/titos-sign.sh'
 expect "… the first one's signature stays" 0 "" cmp "$WORK/first.minisig" "$O/$A.tar.gz.minisig"
+expect "… not published: the Voyage's alone is" 1 "isn't the Voyage's package" deploy/titos-publish.sh
+# From here on, the Voyage's.
+export KINDLE_TARGET=armv7-unknown-linux-gnueabi
+mkdir "$WORK/other"
+mv "$O/$A.tar.gz" "$O/$A.tar.gz.minisig" "$O/$A.json" "$WORK/other/"
+expect "the Voyage's package alone (titos-release.sh)" 0 "for: oasis2" deploy/titos-release.sh
+expect "… alone in the manifest" 0 "['oasis2']" json "$O/latest.json" 'list(m["packages"])'
 published 1699
 expect "… published" 0 "Published v0.1.0-b1700" deploy/titos-publish.sh
 expect "… tagged where it was built" 0 "--target $(git rev-parse HEAD) --draft" cat "$WORK/gh.log"
-expect "… both packages, signed" 0 "$B.tar.gz $O/$B.tar.gz.minisig $O/$A.tar.gz $O/$A.tar.gz.minisig" cat "$WORK/gh.log"
+expect "… the package, signed" 0 "$B.tar.gz $O/$B.tar.gz.minisig" cat "$WORK/gh.log"
 rm -f "$WORK/gh.log"
 
 # As in CI: packaged, handed over, then signed.
 rm "$O"/*.minisig
+expect "the Voyage's package, not signed: not published" 1 "Missing the signature" deploy/titos-publish.sh
 printf x >> "$O/$B.tar.gz"
 expect "a package changed since it was made: refused" 1 "isn't the file that was packaged" deploy/titos-sign.sh
-expect "… nothing signed" 1 "" test -e "$O/$A.tar.gz.minisig"
+expect "… nothing signed" 1 "" test -e "$O/$B.tar.gz.minisig"
 
 git commit -q --allow-empty -m next && git push -q origin main
-dist 1701 hard
+dist 1701 soft
 expect "the next build" 0 "Signed Titos 0.1.0 build 1701" deploy/titos-release.sh
 expect "… nothing left of the last one" 1 "" sh -c 'ls "$1" | grep b1700' - "$O"
 git commit -q --allow-empty -m unpushed
-dist 1702 hard
+dist 1702 soft
 expect "trial build" 0 "Signed" env TITOS_RELEASE_DIRTY=1 deploy/titos-release.sh
 expect "… not for GitHub" 1 "trial package" deploy/titos-publish.sh
 no_gh "refused packages"
@@ -343,7 +353,7 @@ EOF
 printf '#! /bin/sh\necho "scp $*" >> "%s"\n' "$WORK/ssh.log" > "$WORK/bin/scp"
 chmod +x "$WORK/bin/ssh" "$WORK/bin/scp"
 export KINDLE_HOST=kindle.invalid KINDLE_APP_DIR=/var/local/titos
-dist 1702 hard
+dist 1702 soft
 steps() { sed -n 's/^ssh kindle.invalid sh \([^ ]*\).*/\1/p' "$WORK/ssh.log" | sed 's|.*/||' | tr '\n' ' '; rm -f "$WORK/ssh.log"; }
 expect "deploy" 0 "" deploy/titos-deploy.sh
 expect "… install, post-update, start" 0 "kindle-install.sh post-update.sh -s " steps

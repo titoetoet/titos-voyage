@@ -1,5 +1,8 @@
 # Cài Titos ngay trên Kindle (KPM)
 
+> Repo này chỉ phát hành và cài cho **Kindle Voyage** (2026-12-22). Installer từ chối mọi máy khác. Trên một
+> Voyage chưa có Titos, installer còn dừng vì thiếu chỗ: nó chưa tự tạo ảnh ext3 (`docs/kv/PORT.md` §9).
+
 Mục tiêu: người dùng đã jailbreak (có KPM, xem `docs/00-jailbreak.md`) cài Titos mà không cần PC hay
 SSH. Cài xong, Titos tự mở mỗi lần khởi động máy (tắt trong Settings → This Kindle → Open at
 startup); dù bật hay tắt, **Titos** luôn có trong Library để mở bằng tay. Trang hướng dẫn: **https://titoetoet.github.io/titos-voyage/**.
@@ -26,15 +29,14 @@ Lệnh `;kpm` đi qua `kpp_app_cmds.json`, rồi `/var/local/kmc/sbin/kpm.sh`, r
 ## 1. Cách nó chạy
 
 ```
-;kpm install titos ── kpm tải titos_1.0.N_kindlehf-kindlepw2.kpkg (đường dẫn tương đối so với kpm.json)
+;kpm install titos ── kpm tải titos_1.0.N_kindlepw2.kpkg (đường dẫn tương đối so với kpm.json)
   giải nén vào /mnt/us/kmc/kpm/packages/titos/, chạy install.sh trong thư mục đó:
     chép Titos.sh vào documents/ (mục "Titos" trong Library)
     sh Titos.sh install → installer.sh chạy tách rời (setsid), install.sh trả về ngay
   kpm chạy doFullScan → Library index Titos.sh → on_install (cũng là installer; có khóa nên chỉ một bản chạy)
 installer.sh:
-  /proc/usid → máy có được hỗ trợ không (Oasis 2, Oasis 3, Paperwhite 12)
-  /lib/ld-linux-armhf.so.3 → oasis3 (hard-float) | /lib/ld-linux.so.3 → oasis2 (soft-float):
-    gói theo ABI của firmware, không theo model (không có loader nào: theo model)
+  /proc/usid → có phải Voyage không; máy khác, hay firmware hard-float: từ chối
+  gói của Voyage tên là oasis2 (soft-float; Titos đã cài tìm bản cập nhật theo tên đó)
   GET releases/latest/download/latest.json (curl của Kindle; chỉ HTTPS, kể cả redirect:
     --proto =https --proto-redir =https; URL gói trong manifest không phải https thì từ chối)
   kiểm tra chỗ trống trên /mnt/us (gói) và /var/local (giải nén)
@@ -42,8 +44,7 @@ installer.sh:
   giải nén vào /var/local/.titos-install, kiểm tra build trong titos/VERSION
   cài từng thư mục bằng kindle-install.sh của chính gói (titos trước, rồi các app)
   post-update.sh → kindle-setup.sh: /mnt/us/custom
-  Oasis 2 / Oasis 3: autostart.sh on (không hỏi)
-  Paperwhite 12: KHÔNG bật tự mở (không ghi rootfs); ghi "Titos - open at startup.txt" vào Library
+  autostart.sh on (không hỏi)
   mở titos.sh
 ```
 
@@ -56,8 +57,8 @@ Gói KPM (`system/install/kpm/`):
 | `uninstall.sh` | `;kpm uninstall titos` | bỏ mục Library, tắt Open at startup. Titos, sách, ghi chú vẫn còn. Có file `TITOS_UNINSTALL` ở gốc ổ Kindle: gỡ hẳn (`installer.sh purge`, §2b) |
 
 Version gói là `1.0.<số commit đã sửa installer>`, nên `;kpm upgrade` mang bản installer mới về.
-Bản Titos mới thì đến qua Software update của Titos (`UPDATE.md`). Gói chỉ có shell, chạy được trên cả
-`kindlehf` lẫn `kindlepw2`; installer tự từ chối máy không hỗ trợ. Khi Titos được cài từ gói này,
+Bản Titos mới thì đến qua Software update của Titos (`UPDATE.md`). Gói chỉ cho
+`kindlepw2` (firmware soft-float); installer tự từ chối máy không phải Voyage. Khi Titos được cài từ gói này,
 `kindle-setup.sh` không đăng ký gói kpm "local" cùng id `titos` (gói đó sẽ đè lên bản ghi của gói thật).
 
 Cách khác khi không dùng được ô tìm kiếm: chép `Titos.sh` (tải từ trang) vào `documents/` qua USB.
@@ -89,14 +90,13 @@ trong `documents/`.
 
 ## 2. Tự mở khi khởi động (`system/scripts/autostart.sh`)
 
-`sh /var/local/titos/scripts/autostart.sh on|off|status|purge`. Installer bật nó, không hỏi, **chỉ
-trên Oasis 2 / Oasis 3**. Trên Paperwhite 12 installer không bật (bật là ghi rootfs, xem dưới): Titos
-mở từ Library, và ai muốn tự mở thì tự yêu cầu.
+`sh /var/local/titos/scripts/autostart.sh on|off|status|purge`. Installer bật nó, không
+hỏi. Phần Paperwhite 12 dưới đây là của code chung với `titoetoet/titos`; installer ở đây không cài lên máy đó.
 
 **Yêu cầu từ ổ của Kindle** (mọi máy; `titos.sh` đọc lúc Titos mở lần kế): tạo một file rỗng (hoặc thư
 mục) tên `TITOS_AUTOSTART_ON` ở gốc ổ Kindle (cạnh `documents`), rồi mở Titos từ Library. Tắt:
 `TITOS_AUTOSTART_OFF` (có cả hai: tắt). Xong thì file bị xoá, kết quả ghi vào `info.log` và
-`documents/Titos - open at startup.txt` (installer cũng ghi hướng dẫn vào file đó trên Paperwhite 12).
+`documents/Titos - open at startup.txt`.
 File chỉ được giữ lại khi `autostart.sh` thoát với mã 3 (chưa cắm sạc, xem dưới) để lần mở sau thử lại.
 File không xoá được (thư mục có nội dung, ổ chỉ đọc) chỉ được trả lời **một lần**: `titos.sh` ghi
 `.autostart-asked` (bật/tắt + ngày của file) và bỏ qua nó ở các lần mở sau.
@@ -104,7 +104,7 @@ File không xoá được (thư mục có nội dung, ổ chỉ đọc) chỉ đ
 **Trong Settings → This Kindle → Open at startup** (mọi máy): cùng `autostart.sh on|off`, chạy ở luồng
 riêng. Trên Paperwhite 12, bật thì hỏi lại trước (lần đầu ghi rootfs); mã 3 thì báo cắm sạc.
 
-- **Oasis 2 / Oasis 3**: `kmc.conf` của jailbreak chạy `/mnt/us/emergency.sh` ở `framework_ready`.
+- **Voyage** (và Oasis 2 / Oasis 3): `kmc.conf` của jailbreak chạy `/mnt/us/emergency.sh` ở `framework_ready`.
   File đó có thể là của người khác, nên Titos chỉ giữ **một khối có đánh dấu** gọi
   `/mnt/us/custom/titos-autostart.sh` (chính là `system/emergency.sh`). Khối nằm ngay sau shebang,
   trước mọi `exit` của họ. `off` gỡ khối, file chỉ còn shebang thì xoá file. `emergency.sh` cũ của

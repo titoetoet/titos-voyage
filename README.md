@@ -1,13 +1,17 @@
 # Titos
 
-I wanted my Kindle Oasis 3 to feel like *mine*: open straight into the book I'm reading, let me
+I wanted my Kindle to feel like *mine*: open straight into the book I'm reading, let me
 pick the font and the margins I like, and keep a few small tools around without going through
 Amazon's home screen every time. So I jailbroke it and started building my own. That turned into
 Titos.
 
 It has its own EPUB engine, its own interface, and the bits that make it work on a Kindle: the
-page turn buttons, the frontlight and warmth, the screen refresh, sleep. Next to the reader there
+page turn buttons, the frontlight, the screen refresh, sleep. Next to the reader there
 are a few small apps built on the same code.
+
+**This repository is Titos for the Kindle Voyage**, and only that: its releases and its installer are
+for the Voyage. It shares its code with
+[titoetoet/titos](https://github.com/titoetoet/titos), the Titos of the newer Kindles.
 
 ![Three home screens: Wibu, Dashboard, Classic](docs/screenshots/homes.png)
 
@@ -64,13 +68,16 @@ reading. Sudoku is for when you've finished a book and aren't ready to start the
 
 ## Before you try it
 
-- It's made for the Kindle Oasis 3 (firmware 5.18.2), jailbroken. It also runs on the Oasis 2,
-  the Paperwhite 12 and, not yet tried on one, the Voyage ([docs/kv/PORT.md](docs/kv/PORT.md)).
-  On any other Kindle it doesn't start.
+- It's for the Kindle Voyage (firmware 5.13.6), jailbroken ([docs/kv/PORT.md](docs/kv/PORT.md)). On
+  any other Kindle the installer stops and changes nothing.
+- The Voyage's system storage (`/var/local`, 63 MB) is too small for Titos, which lives in an ext3
+  image on the drive instead. **The installer doesn't make that image yet**: on a Voyage that never
+  had Titos it stops for lack of room, and Titos is set up from a computer over SSH
+  ([docs/kv/PORT.md](docs/kv/PORT.md) §9).
 - To install it on the Kindle, type in the home screen's search bar, one line at a time:
   `;kpm add-repo titoetoet.github.io/titos-voyage/kpm.json`, `;kpm update`, `;kpm install titos`. It
-  installs by itself, then asks whether Titos should open each time the Kindle starts. Either way,
-  **Titos** is in the Library to open it (https://titoetoet.github.io/titos-voyage/,
+  installs by itself and opens each time the Kindle starts (Settings → This Kindle → Open at startup).
+  **Titos** is in the Library too (https://titoetoet.github.io/titos-voyage/,
   [docs/titos/INSTALL.md](docs/titos/INSTALL.md)).
 - It's a personal project. I use it every day, but things still break now and then.
 - Builds are on the [Releases](https://github.com/titoetoet/titos-voyage/releases) page. Once Titos is on
@@ -92,7 +99,7 @@ reading. Sudoku is for when you've finished a book and aren't ready to start the
 | `docs/` | plans and notes; `docs/titos/` is Titos' own documentation |
 
 Tasks run through `mise` (`mise tasks`): `mise run titos:emulator` opens it on your PC,
-`mise run titos:deploy` sends it to a Kindle over SSH. One Cargo workspace for everything:
+`MISE_ENV=kv mise run titos:deploy` sends it to the Voyage over SSH. One Cargo workspace for everything:
 `cargo test --workspace`.
 
 ## License

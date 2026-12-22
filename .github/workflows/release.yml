@@ -1,5 +1,5 @@
 # Phát hành Titos lên GitHub Releases, nơi các Kindle tìm bản cập nhật (docs/titos/UPDATE.md §3).
-# Cùng các bước với `mise run titos:release` (Oasis 3 / Paperwhite 12, rồi Oasis 2) và titos:publish
+# Cùng các bước với `mise run titos:release` (MISE_ENV=kv: chỉ Voyage) và titos:publish
 # trên máy phát triển, chia thành ba job để khóa ký không bao giờ ở cạnh code bên thứ ba:
 #   build    test (titos:gate), build và đóng gói (titos:package). Chạy build script của mọi crate,
 #            zig, thư viện tải về: không có khóa, không có quyền ghi.
@@ -24,10 +24,6 @@ on:
         description: "Một dòng cho người dùng, hiện trên Kindle (TITOS_RELEASE_NOTES)"
         required: true
         type: string
-      oasis2:
-        description: "Kèm gói Oasis 2 (soft-float)"
-        type: boolean
-        default: true
 
 # Một lần phát hành mỗi lúc: hai lần chạy song song sẽ tranh nhau tag và latest.json.
 concurrency:
@@ -111,15 +107,11 @@ jobs:
       - name: Lint, test, smoke
         run: mise run titos:gate
 
-      - name: Oasis 3 / Paperwhite 12 (hard-float)
-        run: mise run titos:package
-
-      - name: Oasis 2 (soft-float)
-        if: inputs.oasis2
+      - name: Voyage (soft-float, gói tên oasis2)
         env:
-          MISE_ENV: koa2
+          MISE_ENV: kv
         run: |
-          mise run koa2:libs
+          mise run kv:libs
           mise run titos:package
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

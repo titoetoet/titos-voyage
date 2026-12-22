@@ -9,8 +9,7 @@ Calendar…, `/var/local/<app>`), một phiên bản chung. Nhiều máy: §10.
 **Phát hành** (trên PC):
 
 ```sh
-TITOS_RELEASE_NOTES="Một dòng cho người dùng." mise run titos:release   # titos:gate, dist, apps:dist, tar.gz, ký, latest.json
-MISE_ENV=koa2 mise run titos:release   # thêm gói Oasis 2 / Voyage vào cùng bản
+TITOS_RELEASE_NOTES="Một dòng cho người dùng." MISE_ENV=kv mise run titos:release   # titos:gate, dist, apps:dist, tar.gz, ký, latest.json
 mise run titos:publish   # GitHub Releases của titoetoet/titos-voyage (TITOS_RELEASE_DEST trong mise.toml; hoặc host:/srv/titos/)
 ```
 
@@ -24,6 +23,9 @@ gh, trong Environment `release`: bấm Approve **sau** khi build và test xong).
   **cao hơn**, hoặc khi không đọc được (`TITOS_PUBLISH_FIRST=1` cho lần đầu ở một chỗ mới;
   `TITOS_PUBLISHED_MANIFEST` = đường dẫn hay URL khác để đọc). Build thấp hơn mà thành "latest" thì mọi
   Kindle im lặng báo đã là bản mới nhất.
+- **Chỉ Voyage** (2026-12-22): `titos:release` từ chối khi không chạy với `MISE_ENV=kv`
+  (`deploy/voyage-only.sh`), `titos:publish` từ chối mọi gói khác `oasis2`. Tên `oasis2` giữ nguyên: Titos đã cài
+  trên Voyage tìm gói theo tên đó (`version::PLATFORM`).
 - **`titos:gate`**, phải qua trước khi đóng gói: lint (shellcheck, actionlint), `titos:test` (có
   `tools/test-titos-sh.sh`), `apps:test`, `installer:test`, `release:test` (các script ở mục này, không
   cần mạng hay khóa thật), `titos:smoke`. `dist.sh` và `app-dist.sh` còn chạy `sh -n` mọi script sẽ lên
@@ -49,8 +51,8 @@ gh, trong Environment `release`: bấm Approve **sau** khi build và test xong).
 - `titos:release` = `deploy/titos-package.sh` (tarball + `titos-….json` mô tả nó, không cần khóa;
   `mise run titos:package`) rồi `deploy/titos-sign.sh` (kiểm tra gói đúng là file đã đóng, ký, thử lại
   chữ ký với `deploy/titos-update.pub`, viết manifest).
-- `target/titos-release/`: `titos-<ver>-b<build>-oasis3.tar.gz`, `.minisig` (trusted comment
-  `titos oasis3 <build> <version>`), `latest.json` (hoặc `beta.json` với
+- `target/titos-release/`: `titos-<ver>-b<build>-oasis2.tar.gz`, `.minisig` (trusted comment
+  `titos oasis2 <build> <version>`), `latest.json` (hoặc `beta.json` với
   `TITOS_RELEASE_CHANNEL=beta`; kênh beta chỉ với server riêng). Manifest có thêm `unpacked` (KB khi
   giải nén trên ext3).
 - **Gói gộp**: tarball có `titos/` (dist của Titos, có `VERSION`) và một thư mục cho mỗi app của
@@ -365,6 +367,8 @@ Emulator không chạy `titos.sh` hay `kindle-install.sh`, nên phần cài ph�
 5. (Sau, nếu cần) nhiều máy (§10), các app khác: cùng manifest, mỗi app một mục; hoặc một gói chung cho tất cả.
 
 ## 10. Nhiều máy (Oasis 3, Oasis 2, Paperwhite 12)
+
+> Thiết kế chung với `titoetoet/titos`. Repo này chỉ phát hành gói của Voyage (`oasis2`), xem đầu file.
 
 Phần update tự nó không phụ thuộc máy (curl, tar, sh, rename), chỉ cần mỗi máy nhận đúng gói:
 

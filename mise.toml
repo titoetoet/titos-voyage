@@ -95,6 +95,11 @@ env = { KINDLE_HOST = "koa2", KINDLE_TARGET = "armv7-unknown-linux-gnueabi" }
 description = "Build FreeType + HarfBuzz soft-float cho Oasis 2 vào libs-softfloat/ (cần mạng lần đầu)"
 run = "deploy/build-softfloat-libs.sh"
 
+[tasks."kv:libs"]
+env = { KINDLE_HOST = "kv", KINDLE_TARGET = "armv7-unknown-linux-gnueabi" }
+description = "Build FreeType + HarfBuzz soft-float cho Voyage vào libs-softfloat/ (cần mạng lần đầu)"
+run = "deploy/build-softfloat-libs.sh"
+
 [tasks."koa2:probe"]
 env = { KINDLE_HOST = "koa2", KINDLE_TARGET = "armv7-unknown-linux-gnueabi" }
 description = "Dò phần cứng Oasis 2 qua SSH, chỉ đọc (tools/probe-koa2.sh), kết quả ở probe/"
@@ -163,7 +168,9 @@ depends = ["titos:release-guard"]
 # Lần lượt, không song song (depends chạy cùng lúc): titos:smoke đo thời gian giữa các lần chạm và
 # hỏng khi bản build chéo chạy bên cạnh. apps:dist tự chạy titos:dist trước.
 # Thử một bản (không gate, không build lại): mise x -- deploy/titos-release.sh
+# Repo này chỉ phát hành cho Voyage: MISE_ENV=kv mise run titos:release.
 run = [
+  "deploy/voyage-only.sh",
   "mise run titos:gate",
   "mise run apps:dist",
   "deploy/titos-release.sh",

@@ -51,9 +51,9 @@ mkdir -p "$PKGSRC/titos/scripts/app-conf" "$PKGSRC/notes"
 cp "$ROOT/apps/settings/contrib/app.conf" "$PKGSRC/titos/scripts/app-conf/settings.conf"
 cp "$ROOT/apps/notes/contrib/app.conf" "$PKGSRC/titos/scripts/app-conf/notes.conf"
 printf '#! /bin/sh\n' > "$PKGSRC/notes/notes"
-tar -C "$PKGSRC" -czf "$REL/titos-0.9.0-b4242-oasis3.tar.gz" titos settings notes
-SIZE=$(stat -c %s "$REL/titos-0.9.0-b4242-oasis3.tar.gz")
-SHA=$(sha256sum "$REL/titos-0.9.0-b4242-oasis3.tar.gz" | cut -d ' ' -f 1)
+tar -C "$PKGSRC" -czf "$REL/titos-0.9.0-b4242-oasis2.tar.gz" titos settings notes
+SIZE=$(stat -c %s "$REL/titos-0.9.0-b4242-oasis2.tar.gz")
+SHA=$(sha256sum "$REL/titos-0.9.0-b4242-oasis2.tar.gz" | cut -d ' ' -f 1)
 manifest() {
 	cat > "$REL/latest.json" <<- EOF
 	{
@@ -63,17 +63,10 @@ manifest() {
 	  "min_build": 0,
 	  "packages": {
 	    "oasis2": {
-	      "url": "titos-0.9.0-b4242-oasis2.tar.gz",
-	      "size": 1,
-	      "sha256": "00",
-	      "minisig": "titos-0.9.0-b4242-oasis2.tar.gz.minisig",
-	      "unpacked": 1
-	    },
-	    "oasis3": {
-	      "url": "${2:-titos-0.9.0-b4242-oasis3.tar.gz}",
+	      "url": "${2:-titos-0.9.0-b4242-oasis2.tar.gz}",
 	      "size": $SIZE,
 	      "sha256": "$1",
-	      "minisig": "titos-0.9.0-b4242-oasis3.tar.gz.minisig",
+	      "minisig": "titos-0.9.0-b4242-oasis2.tar.gz.minisig",
 	      "unpacked": 100
 	    }
 	  }
@@ -141,14 +134,14 @@ kindle() {
 
 # ------------------------------------------------------------------ install
 
-kindle G000WP0000000000
+kindle B013050000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Oasis 3: Titos installed" '[ -x "$K/var/local/titos/titos" ] && [ -f "$K/var/local/titos/VERSION" ]'
-check "Oasis 3: the apps beside it" '[ -f "$K/var/local/settings/settings" ]'
-check "Oasis 3: /mnt/us/custom set up" '[ -f "$K/us/custom/custom-mode.sh" ] && [ -f "$K/us/custom/titos-autostart.sh" ] && [ -f "$K/us/custom/progress/layout.sh" ]'
-check "Oasis 3: opens at startup, nothing asked" 'grep -q "titos-autostart.sh" "$K/us/emergency.sh" && ! [ -e "$K/var/local/titos/.welcome" ] && ! [ -e "$K/handoff.json" ]'
-check "Oasis 3: nothing left behind" '! [ -e "$K/var/local/.titos-install" ] && ! [ -e "$K/us/.titos-install" ] && ! [ -e "$K/state/titos-installer.lock" ]'
-check "Oasis 3: no error in the Library" '! [ -e "$K/us/documents/Titos install - error.txt" ]'
+check "Voyage: Titos installed" '[ -x "$K/var/local/titos/titos" ] && [ -f "$K/var/local/titos/VERSION" ]'
+check "Voyage: the apps beside it" '[ -f "$K/var/local/settings/settings" ]'
+check "Voyage: /mnt/us/custom set up" '[ -f "$K/us/custom/custom-mode.sh" ] && [ -f "$K/us/custom/titos-autostart.sh" ] && [ -f "$K/us/custom/progress/layout.sh" ]'
+check "Voyage: opens at startup, nothing asked" 'grep -q "titos-autostart.sh" "$K/us/emergency.sh" && ! [ -e "$K/var/local/titos/.welcome" ] && ! [ -e "$K/handoff.json" ]'
+check "Voyage: nothing left behind" '! [ -e "$K/var/local/.titos-install" ] && ! [ -e "$K/us/.titos-install" ] && ! [ -e "$K/state/titos-installer.lock" ]'
+check "Voyage: no error in the Library" '! [ -e "$K/us/documents/Titos install - error.txt" ]'
 
 # Again (the Library indexed Titos.sh again): nothing downloaded, nothing changed.
 touch "$K/var/local/titos/mark"
@@ -157,42 +150,21 @@ TITOS_QUIET=1 sh "$INSTALLER" install > /dev/null 2>&1
 kill -CONT $SERVER
 check "Installed already: left as it is" '[ -f "$K/var/local/titos/mark" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
 
-# Paperwhite 12: installed, but nothing written on the root file system (no upstart job, mntroot
-# never run), no flag; how to turn opening at startup on is in the Library.
-kindle G003460000000000
-mkdir -p "$K/bin"
-printf '#! /bin/sh\necho "$@" >> "%s"\n' "$K/mntroot.log" > "$K/bin/mntroot"
-chmod +x "$K/bin/mntroot"
-PATH=$K/bin:$PATH sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Paperwhite 12: Titos installed" '[ -x "$K/var/local/titos/titos" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
-check "Paperwhite 12: the root file system untouched, not opened at startup" '! [ -e "$K/mntroot.log" ] && ! [ -e "$K/upstart-titos.conf" ] && ! [ -e "$K/var/local/titos/autostart" ] && ! [ -e "$K/us/emergency.sh" ] && ! sh "$K/var/local/titos/scripts/autostart.sh" status > /dev/null'
-check "Paperwhite 12: how to turn it on, in the Library" 'grep -q TITOS_AUTOSTART_ON "$K/us/documents/Titos - open at startup.txt"'
+# The other Kindles, those Titos' code knows too: refused, nothing installed, whatever the firmware.
+for k in "G000WP0000000000 Oasis 3" "G000LP0000000000 Oasis 2" "G003460000000000 Paperwhite 12" "B0D4000000000000 Paperwhite 2"; do
+	for lib in none ld-linux.so.3 ld-linux-armhf.so.3; do
+		kindle "${k%% *}"
+		[ $lib = none ] || : > "$K/lib/$lib"
+		sh "$INSTALLER" install > /dev/null 2>&1 || true
+		check "${k#* } ($lib): refused, nothing installed" '! [ -e "$K/var/local/titos" ] && ! [ -e "$K/us/emergency.sh" ] && grep -q "Kindle Voyage only" "$K/us/documents/Titos install - error.txt"'
+	done
+done
 
-kindle G000LP0000000000
-sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Oasis 2: its package (missing here) not found, nothing installed" '! [ -e "$K/var/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt"'
-
-# The firmware's float ABI decides, not the model: an Oasis 3 on a soft-float firmware.
-kindle G000WP0000000000
+# A Voyage whose characters 4 to 6 are a Paperwhite 12's code (3H5), on its soft-float firmware.
+kindle B0133H5000000000
 : > "$K/lib/ld-linux.so.3"
 sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Oasis 3 on a soft-float firmware: the soft-float package (missing here), nothing installed" '! [ -e "$K/var/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt"'
-
-# …and a hard-float loader: the hard-float package, on an Oasis 2 too.
-kindle G000LP0000000000
-: > "$K/lib/ld-linux-armhf.so.3"
-sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Oasis 2 on a hard-float firmware: the hard-float package" '[ -x "$K/var/local/titos/titos" ]'
-
-# A Voyage whose characters 4 to 6 are a Paperwhite 12's code (3H5): the soft-float package, as the
-# Oasis 2 (missing here too), never the Paperwhite's.
-kindle B0133H5000000000
-sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Voyage (B0133H5…): the oasis2 package (missing here), nothing installed" '! [ -e "$K/var/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt" && grep -q "4242, oasis2" "$K/us/titos-install.log"'
-
-kindle B0D4000000000000
-sh "$INSTALLER" install > /dev/null 2>&1 || true
-check "Paperwhite 2 (old serial, B0D4…): refused" '! [ -e "$K/var/local/titos" ] && grep -q "isn.t one Titos runs on" "$K/us/documents/Titos install - error.txt"'
+check "Voyage (B0133H5…): installed, the oasis2 package" '[ -x "$K/var/local/titos/titos" ] && grep -q "4242, oasis2" "$K/us/titos-install.log"'
 
 # A Voyage never takes the hard-float package (not built for its Cortex-A9): refused on a
 # hard-float firmware (there is none for it).
@@ -206,7 +178,7 @@ sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Another Kindle: refused, nothing installed" '! [ -e "$K/var/local/titos" ] && grep -q "isn.t one Titos runs on" "$K/us/documents/Titos install - error.txt"'
 
 manifest 0000000000000000000000000000000000000000000000000000000000000000
-kindle G000WP0000000000
+kindle B013050000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Damaged download: refused, nothing installed" '! [ -e "$K/var/local/titos" ] && ! [ -e "$K/var/local/settings" ] && grep -q "damaged" "$K/us/documents/Titos install - error.txt"'
 manifest "$SHA"
@@ -214,26 +186,26 @@ sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Tried again: installed, the error gone" '[ -x "$K/var/local/titos/titos" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
 
 # https only: the releases' address, and the download the manifest names.
-kindle G000WP0000000000
+kindle B013050000000000
 TITOS_RELEASES="http://127.0.0.1:$PORT/" sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Releases over http: refused, nothing fetched" '! [ -e "$K/var/local/titos" ] && ! [ -e "$K/us/.titos-install/latest.json" ] && grep -q "isn.t https" "$K/us/documents/Titos install - error.txt"'
-for url in "http://127.0.0.1:$PORT/titos-0.9.0-b4242-oasis3.tar.gz" "ftp://127.0.0.1/titos-0.9.0-b4242-oasis3.tar.gz"; do
+for url in "http://127.0.0.1:$PORT/titos-0.9.0-b4242-oasis2.tar.gz" "ftp://127.0.0.1/titos-0.9.0-b4242-oasis2.tar.gz"; do
 	manifest "$SHA" "$url"
-	kindle G000WP0000000000
+	kindle B013050000000000
 	sh "$INSTALLER" install > /dev/null 2>&1 || true
 	check "Manifest naming a download over ${url%%:*}: refused, nothing downloaded" '! [ -e "$K/var/local/titos" ] && ! ls "$K/us/.titos-install" | grep -q titos- && grep -q "isn.t https" "$K/us/documents/Titos install - error.txt"'
 done
 # An https address that redirects to http (the test's curl follows it, see above): not followed.
-manifest "$SHA" "https://127.0.0.1:$PORT/to-http/titos-0.9.0-b4242-oasis3.tar.gz"
-kindle G000WP0000000000
+manifest "$SHA" "https://127.0.0.1:$PORT/to-http/titos-0.9.0-b4242-oasis2.tar.gz"
+kindle B013050000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Download redirected from https to http: not followed, nothing installed" '! [ -e "$K/var/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt"'
-manifest "$SHA" "https://127.0.0.1:$PORT/titos-0.9.0-b4242-oasis3.tar.gz"
-kindle G000WP0000000000
+manifest "$SHA" "https://127.0.0.1:$PORT/titos-0.9.0-b4242-oasis2.tar.gz"
+kindle B013050000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Manifest naming a download over https: installed" '[ -x "$K/var/local/titos/titos" ]'
 manifest "$SHA"
-kindle G000WP0000000000
+kindle B013050000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
 
 # ------------------------------------------------------------------ autostart.sh
@@ -379,7 +351,7 @@ for serial in B0133H5000000000 90533W0000000000; do
 	check "Voyage $serial: purge, emergency.sh only" '! [ -e "$K/us/emergency.sh" ] && grep -q " ro," "$TITOS_MOUNTS"'
 done
 unset TITOS_MOUNTS TITOS_POWER
-echo G000WP0000000000 > "$K/usid"
+echo B013050000000000 > "$K/usid"
 
 # ------------------------------------------------------------------ one list of Kindles
 
@@ -407,7 +379,7 @@ mismatch=""
 while read -r want serial; do
 	printf %s "$serial" > "$WORK/usid1"
 	got=$(kindle_model "$WORK/usid1" || echo none)
-	case $want in koa2 | kv) plat=oasis2 ;; koa3 | pw12) plat=oasis3 ;; *) plat=none ;; esac
+	case $want in kv) plat=oasis2 ;; *) plat=none ;; esac
 	gotplat=$(USID=$WORK/usid1 sh -c '. "$1"; platform' _ "$WORK/platform.sh" || echo none)
 	[ "$got" = "$want" ] && [ "$gotplat" = "$plat" ] || mismatch="$mismatch $serial($want: $got, $gotplat)"
 done < "$WORK/serials"
@@ -426,8 +398,8 @@ check "Titos.sh deleted from the Library: no longer opens at startup" '! sh "$AS
 
 # ------------------------------------------------------------------ the KPM package (;kpm install titos)
 
-check "kpm.json: the package titos, its artifact beside it" 'python3 -I -c "import json,sys,os; m=json.load(open(sys.argv[1])); a=m[\"packages\"][\"titos\"][\"artifacts\"][0]; sys.exit(not (m[\"manifest_version\"] == 2 and os.path.exists(os.path.join(os.path.dirname(sys.argv[1]), a[\"url\"])) and \"kindlehf\" in a[\"supported_platforms\"]))" "$WORK/site/kpm.json"'
-kindle G000WP0000000000
+check "kpm.json: the package titos, its artifact beside it" 'python3 -I -c "import json,sys,os; m=json.load(open(sys.argv[1])); a=m[\"packages\"][\"titos\"][\"artifacts\"][0]; sys.exit(not (m[\"manifest_version\"] == 2 and os.path.exists(os.path.join(os.path.dirname(sys.argv[1]), a[\"url\"])) and a[\"supported_platforms\"] == [\"kindlepw2\"]))" "$WORK/site/kpm.json"'
+kindle B013050000000000
 PKGDIR=$K/us/kmc/kpm/packages/titos
 mkdir -p "$PKGDIR"
 tar -C "$PKGDIR" -xzf "$WORK"/site/titos_*.kpkg
@@ -446,9 +418,10 @@ check "kpm uninstall: out of the Library, no longer at startup, Titos kept" '! [
 # ------------------------------------------------------------------ purge (Titos taken off the Kindle)
 
 # A Kindle with Titos installed and used: notes, settings, an API key, a version kept by an update,
-# someone else's things in /var/local and /mnt/us/custom, a book. $1: a serial number.
+# someone else's things in /var/local and /mnt/us/custom, a book. $1: a serial number, put in once
+# it is installed (the installer takes the Voyage only).
 used_kindle() {
-	kindle "$1"
+	kindle B013050000000000
 	PBIN=$K/bin
 	mkdir -p "$PBIN"
 	# The Amazon UI's job: running, unless $K/gui says otherwise.
@@ -456,6 +429,7 @@ used_kindle() {
 	chmod +x "$PBIN/initctl"
 	export TITOS_LOOP_LOCK=$K/loop.lock
 	PATH=$PBIN:$PATH sh "$INSTALLER" install > /dev/null 2>&1 || true
+	echo "$1" > "$K/usid"
 	L=$K/var/local
 	mkdir -p "$L/notes/data/sub" "$L/titos/feeds" "$L/titos/.prev" "$L/system" "$L/calendar" "$K/us/flashcards" "$K/us/Applications/Notes"
 	echo "theme = 1" > "$L/titos/titos.toml"
@@ -484,7 +458,7 @@ all_there() {
 		[ -f "$K/us/custom/custom-mode.sh" ] && [ -f "$K/us/documents/Titos.sh" ]
 }
 
-used_kindle G000WP0000000000
+used_kindle B013050000000000
 check "purge, before: opens at startup, set up on /mnt/us" 'all_there && grep -q titos-autostart "$K/us/emergency.sh"'
 purge
 check "purge: exit status 0, Titos' and its apps' folders gone" '[ $status = 0 ] && ! [ -e "$L/titos" ] && ! [ -e "$L/settings" ] && ! [ -e "$L/notes" ] && ! [ -e "$L/.titos-install" ]'
@@ -500,7 +474,7 @@ purge
 check "purge again: nothing to do" '[ $status = 0 ] && [ -f "$L/system/keep" ]'
 
 # Titos (or one of its apps) running: titos.sh's loop holds its lock.
-used_kindle G000WP0000000000
+used_kindle B013050000000000
 mkdir -p "$K/loop.lock"
 printf 'sleep 30\n' > "$K/titos.sh"
 sh "$K/titos.sh" &
@@ -586,7 +560,7 @@ check "Paperwhite 12, purge, mntroot ro failing: stopped, Titos kept, a restart 
 unset TITOS_MOUNTS TITOS_POWER
 
 # ;kpm uninstall titos with TITOS_UNINSTALL on the drive: the same purge (without it: above).
-used_kindle G000WP0000000000
+used_kindle B013050000000000
 PKGDIR=$K/us/kmc/kpm/packages/titos
 mkdir -p "$PKGDIR"
 tar -C "$PKGDIR" -xzf "$WORK"/site/titos_*.kpkg
@@ -595,7 +569,7 @@ tar -C "$PKGDIR" -xzf "$WORK"/site/titos_*.kpkg
 check "kpm uninstall with TITOS_UNINSTALL: Titos removed, the data saved" '! [ -e "$L/titos" ] && ! [ -e "$L/settings" ] && ls "$K"/us/titos-uninstall-*.tar.gz > /dev/null 2>&1 && ! [ -e "$K/us/documents/Titos.sh" ]'
 # …and the purge refused (Titos running): kpm removes its package whatever this script says, so
 # what an uninstall always did is done (no longer at startup, out of the Library), and said.
-used_kindle G000WP0000000000
+used_kindle B013050000000000
 PKGDIR=$K/us/kmc/kpm/packages/titos
 mkdir -p "$PKGDIR" "$K/loop.lock"
 tar -C "$PKGDIR" -xzf "$WORK"/site/titos_*.kpkg
@@ -611,8 +585,6 @@ check "kpm uninstall, the purge refused: said, with the reason in the Library" '
 
 # ------------------------------------------------------------------ the Voyage
 
-# The package under the Voyage's platform (oasis2) in the manifest.
-sed -i -e 's/"oasis3":/"other":/' -e 's/"oasis2":/"oasis3":/' -e 's/"other":/"oasis2":/' "$REL/latest.json"
 used_kindle B0133H5000000000
 check "Voyage: installed, opens at startup, no Paperwhite page" 'all_there && grep -q "titos-autostart.sh" "$K/us/emergency.sh" && ! [ -e "$K/us/documents/Titos - open at startup.txt" ]'
 # Its folders in the ext3 store, /var/local/<app> links into it (system/kv/store.sh).

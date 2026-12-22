@@ -37,9 +37,8 @@ DOWNLOADS=$US/.titos-install
 STAGE=$LOCAL/.titos-install
 LOG=$US/titos-install.log
 ERROR_TXT="$US/documents/Titos install - error.txt"
-# Paperwhite 12: how to have Titos open at startup (titos.sh writes there how it went).
-STARTUP_NAME="Titos - open at startup"
-STARTUP_TXT="$US/documents/$STARTUP_NAME.txt"
+# How a request to open at startup went (titos.sh writes it).
+STARTUP_TXT="$US/documents/Titos - open at startup.txt"
 LOCK=$STATE/titos-installer.lock
 # Asked for on the drive: Titos removed (purge) by the next tap on "Titos" in the Library, or by
 # ;kpm uninstall titos. How it went is in the Library.
@@ -108,43 +107,24 @@ cleanup() {
 	rm -rf "$LOCK"
 }
 
-# The release for this Kindle: oasis2 (soft-float, Cortex-A9 baseline: Oasis 2, Voyage) or oasis3
-# (hard-float: Oasis 3, Paperwhite 12).
-# The model first, from the device codes, with the same rules and codes as
-# crates/graphics/src/device.rs and system/scripts/kindle-model.sh (tools/test-installer.sh checks
-# they agree): a serial starting with B or 9 has its code in characters 3 and 4 (the Voyage), the
-# others in characters 4 to 6. Told apart first: characters 4 to 6 of a Voyage's serial can be a
-# Paperwhite 12's code. Unknown: refused.
-# Then the firmware's float ABI decides, whatever the model (an Oasis 3 on a firmware older than
-# 5.16.3 is soft-float; an Oasis 2 updated past 5.16.2 would be hard-float): its dynamic loader.
-# No loader found (the tests, on a PC): the model's usual one. The Voyage only ever takes oasis2
-# (the hard-float build isn't made for its Cortex-A9).
+# The release for this Kindle: the Voyage only, whose package is named oasis2 (soft-float,
+# Cortex-A9 baseline; the name is what the Titos already installed ask for). This repository
+# makes no other. A serial starting with B or 9 has its device code in characters 3 and 4, with
+# the same codes as crates/graphics/src/device.rs and system/scripts/kindle-model.sh
+# (tools/test-installer.sh checks they agree). Refused: any other Kindle, and a hard-float
+# firmware (there is none for the Voyage).
 platform() {
 	usid=$(head -c 16 "$USID" 2> /dev/null)
-	usual=
 	case $usid in
-		B* | 9*)
-			case $(printf %s "$usid" | cut -c 3-4 | tr a-f A-F) in
-				13 | 54 | 2A | 4F | 52 | 53) usual=voyage ;;
-			esac ;;
-		?????*)
-			case $(printf %s "$usid" | cut -c 4-6) in
-				0LM | 0LN | 0LP | 0LQ | 0P1 | 0P2 | 0P6 | 0P7 | 0P8 | 0S1 | 0S2 | 0S3 | 0S4 | 0S7 | 0SA) usual=oasis2 ;;
-				11L | 0WQ | 0WP | 0WN | 0WM | 0WL) usual=oasis3 ;;
-				33W | 33X | 346 | 349 | 3H3 | 3H5 | 3H8 | 3HA | 3J5 | 3JS) usual=oasis3 ;;
-			esac ;;
+		B* | 9*) ;;
+		*) return 1 ;;
 	esac
-	[ -n "$usual" ] || return 1
-	if [ "$usual" = voyage ]; then
-		[ -e "$LIB/ld-linux-armhf.so.3" ] && [ ! -e "$LIB/ld-linux.so.3" ] && return 1
-		echo oasis2
-	elif [ -e "$LIB/ld-linux-armhf.so.3" ]; then
-		echo oasis3
-	elif [ -e "$LIB/ld-linux.so.3" ]; then
-		echo oasis2
-	else
-		echo "$usual"
-	fi
+	case $(printf %s "$usid" | cut -c 3-4 | tr a-f A-F) in
+		13 | 54 | 2A | 4F | 52 | 53) ;;
+		*) return 1 ;;
+	esac
+	[ -e "$LIB/ld-linux-armhf.so.3" ] && [ ! -e "$LIB/ld-linux.so.3" ] && return 1
+	echo oasis2
 }
 
 installed() {
@@ -214,7 +194,7 @@ install() {
 	say "Installing Titos"
 	log "--- install, $(cat "$USID" 2> /dev/null | cut -c 1-6)…"
 
-	PLATFORM=$(platform) || fail "This Kindle isn't one Titos runs on." "Titos runs on the Kindle Oasis 2, Oasis 3, Paperwhite 12 and Voyage."
+	PLATFORM=$(platform) || fail "This Kindle isn't one Titos runs on." "This Titos is for the Kindle Voyage only."
 
 	if installed; then
 		# Already there (the KPM package upgraded, the Library indexed Titos.sh again): newer
@@ -328,38 +308,10 @@ install() {
 	rm -f "$ERROR_TXT"
 	sync
 
-	# Opening at startup. Oasis 2, Oasis 3, Voyage: on, nothing to ask (a block in /mnt/us/emergency.sh).
-	# Paperwhite 12: not turned on here. There it takes a job written on the root file system,
-	# and a Paperwhite whose root file system is damaged can't be recovered (docs/pw12/PORT.md
-	# §8): only when asked for, with TITOS_AUTOSTART_ON on the drive (titos.sh), said in the
-	# Library. Titos opens from the Library.
-	model=
-	# shellcheck disable=SC1091
-	[ -f "$TITOS/scripts/kindle-model.sh" ] && model=$(. "$TITOS/scripts/kindle-model.sh" && kindle_model "$USID")
-	case $model in
-		koa2 | koa3 | kv)
-			if [ -f "$TITOS/scripts/autostart.sh" ] && ! sh "$TITOS/scripts/autostart.sh" on >> "$LOG" 2>&1; then
-				say "Titos won't open at startup (details: titos-install.log)."
-			fi ;;
-		*)
-			log "Open at startup left off (${model:-unknown model}): the root file system isn't written unasked."
-			say "To open Titos: \"Titos\" in the Library."
-			say "At startup: see \"$STARTUP_NAME\" there."
-			{
-				echo "Titos on the Kindle Paperwhite"
-				echo
-				echo "Titos is installed. Open it with \"Titos\" in the Library, or by typing ;kpm launch titos in the search bar."
-				echo
-				echo "It doesn't open by itself when the Kindle starts. To have it do so:"
-				echo "1. Plug the Kindle into its charger, or have its battery at 30 % or more."
-				echo "2. Connect it to a computer and make an empty file (or folder) named TITOS_AUTOSTART_ON at the top of the Kindle's drive, beside \"documents\"."
-				echo "3. Open Titos from the Library. The file goes once it's done, and this page says how it went."
-				echo
-				echo "This writes one small file on the Kindle's system partition, once. A Paperwhite whose system partition gets damaged can't be repaired, which is why Titos doesn't do it without being asked."
-				echo
-				echo "To turn it off again: the same with a file named TITOS_AUTOSTART_OFF. A file named DISABLE_LAUNCHER there keeps Titos from starting at all."
-			} > "$STARTUP_TXT.new" 2> /dev/null && mv -f "$STARTUP_TXT.new" "$STARTUP_TXT" ;;
-	esac
+	# Opening at startup: on, nothing to ask (a block in /mnt/us/emergency.sh).
+	if [ -f "$TITOS/scripts/autostart.sh" ] && ! sh "$TITOS/scripts/autostart.sh" on >> "$LOG" 2>&1; then
+		say "Titos won't open at startup (details: titos-install.log)."
+	fi
 	say "Titos $VERSION is installed. Opening it…"
 	log "Installed Titos $VERSION build $BUILD."
 	open_titos

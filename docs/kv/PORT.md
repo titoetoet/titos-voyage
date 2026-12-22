@@ -241,7 +241,7 @@ từ `titoetoet/titos` không gỡ code Voyage nữa; chỗ nào bên kia sửa 
 Sau mỗi lần merge, tìm những chỗ chia theo máy mà bên kia chỉ còn ba máy (`koa2 | koa3)`, `pw12`, `Model::`):
 git không báo gì ở đó. Lần này phải thêm cho Voyage:
 
-- `installer.sh`: "Open at startup" bật sẵn như Oasis (bên kia: máy lạ thì coi như Paperwhite, để tắt).
+- `installer.sh`: "Open at startup" bật sẵn (bên kia: máy lạ thì coi như Paperwhite, để tắt).
 - `installer.sh purge` (file `TITOS_UNINSTALL`): `/var/local/<app>` là symlink vào ảnh ext3, nên dọn nội dung
   trong ảnh chứ không chỉ xoá link. Ảnh (`titos-voyage/`) và khối "titos-voyage store" thì còn lại, xoá tay.
 - `system/kv/emergency.sh`: khối store chỉ mở Titos khi khối "titos autostart" còn trong file, tức là khi "Open at
@@ -250,3 +250,10 @@ git không báo gì ở đó. Lần này phải thêm cho Voyage:
 - File Manager: không cho xoá, đổi tên, chuyển `titos-voyage` (ảnh chứa Titos và ghi chú).
 - `titos-package.sh`: kiểm tra lệnh Cortex-A9 (`deploy/elf-cpu.py`) trên gói `oasis2`, chuyển từ
   `titos-release.sh` sang.
+
+## 11. Chỉ phát hành và cài cho Voyage (2026-12-22)
+
+Repo này chỉ còn phát hành gói của Voyage (tên `oasis2`) và installer chỉ nhận Voyage. Code của Oasis 2, Oasis 3 và
+Paperwhite 12 **giữ nguyên**, để còn merge được từ `titoetoet/titos`. Khi merge, giữ bản ở đây của: `release.yml`,
+`platform()` và đoạn "Opening at startup" trong `installer.sh`, `voyage-only.sh`, phần kiểm tra gói trong
+`titos-publish.sh`, `platforms` trong `installer-build.sh`, README và `index.html`.

@@ -59,10 +59,10 @@ python3 -I - "$PKG" "$OUT" "$PATCH" <<'EOF'
 import json, os, sys, tarfile
 pkg, out, patch = sys.argv[1], sys.argv[2], int(sys.argv[3] or 0)
 version = [1, 0, patch]
-# Shell only: every jailbroken Kindle KPM runs on; the installer itself refuses other models.
-platforms = ["kindlehf", "kindlepw2"]
+# The Voyage's firmware is soft-float; the installer itself refuses the other models.
+platforms = ["kindlepw2"]
 info = {"name": "Titos", "author": "titoetoet",
-        "description": "A reader and small apps for the Kindle Oasis 3 (also Oasis 2, Paperwhite 12). Installs the latest Titos and adds Titos to the Library."}
+        "description": "A reader and small apps for the Kindle Voyage. Installs the latest Titos and adds Titos to the Library."}
 with open(os.path.join(pkg, "manifest.json"), "w") as f:
     json.dump({"manifest_version": 2, "id": "titos", **info, "version": version,
                "dependencies": [], "supported_platforms": platforms}, f, indent=2)
@@ -76,7 +76,7 @@ with tarfile.open(os.path.join(out, name), "w:gz", compresslevel=9) as t:
         with open(os.path.join(pkg, item), "rb") as f:
             t.addfile(ti, f)
 repo = {"manifest_version": 2, "id": "titos", "name": "Titos",
-        "description": "Titos, a reader for jailbroken Kindles (github.com/titoetoet/titos-voyage)",
+        "description": "Titos, a reader for the jailbroken Kindle Voyage (github.com/titoetoet/titos-voyage)",
         "packages": {"titos": {"artifacts": [{"url": name, "version": version, "dependencies": [],
                                               "supported_platforms": platforms}], **info}}}
 with open(os.path.join(out, "kpm.json"), "w") as f:
