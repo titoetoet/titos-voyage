@@ -472,6 +472,7 @@ mod tests {
             v
         };
         assert_eq!(names(&dir), ["one.md", "taken.md"]);
+        ui::testing::obey_permissions();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
         assert!(store.save(Some(&path), "# One\nafter").is_err());
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();

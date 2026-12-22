@@ -425,9 +425,11 @@ used_kindle() {
 	kindle B013050000000000
 	PBIN=$K/bin
 	mkdir -p "$PBIN"
-	# The Amazon UI's job: running, unless $K/gui says otherwise.
+	# The Amazon UI's job: running, unless $K/gui says otherwise. By its path: installer.sh looks in
+	# /usr/sbin before $PATH, and a container can have an initctl there that says nothing.
 	printf '#! /bin/sh\necho "lab126_gui $(cat "%s" 2> /dev/null || echo start/running, process 1)"\n' "$K/gui" > "$PBIN/initctl"
 	chmod +x "$PBIN/initctl"
+	export TITOS_INITCTL=$PBIN/initctl
 	export TITOS_LOOP_LOCK=$K/loop.lock
 	PATH=$PBIN:$PATH sh "$INSTALLER" install > /dev/null 2>&1 || true
 	echo "$1" > "$K/usid"
@@ -652,6 +654,7 @@ fresh() {
 	mkdir -p "$PBIN"
 	printf '#! /bin/sh\necho "lab126_gui start/running"\n' > "$PBIN/initctl"
 	chmod +x "$PBIN/initctl"
+	export TITOS_INITCTL=$PBIN/initctl
 }
 no_store() { ! [ -L "$L/titos-store" ] && ! [ -e "$L/titos" ] && ! grep -q "titos-voyage store" "$K/us/emergency.sh"; }
 

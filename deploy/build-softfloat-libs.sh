@@ -34,8 +34,12 @@ mkdir -p "$SRC" "$OUT" "$BUILD"
 rm -f "$OUT/.cpu"
 cd "$SRC"
 
+# Savannah sends each download to one of its mirrors, which a restricted network may block (a cloud
+# session's does): then SourceForge, FreeType's other official place. The same sha256 for both.
 "$ROOT/deploy/fetch.sh" "https://download.savannah.gnu.org/releases/freetype/freetype-$FT_VERSION.tar.xz" \
-	"freetype-$FT_VERSION.tar.xz" "$FT_SHA256"
+	"freetype-$FT_VERSION.tar.xz" "$FT_SHA256" ||
+	"$ROOT/deploy/fetch.sh" "https://downloads.sourceforge.net/project/freetype/freetype2/$FT_VERSION/freetype-$FT_VERSION.tar.xz" \
+		"freetype-$FT_VERSION.tar.xz" "$FT_SHA256"
 "$ROOT/deploy/fetch.sh" "https://github.com/harfbuzz/harfbuzz/releases/download/$HB_VERSION/harfbuzz-$HB_VERSION.tar.xz" \
 	"harfbuzz-$HB_VERSION.tar.xz" "$HB_SHA256"
 [ -d "freetype-$FT_VERSION" ] || tar xf "freetype-$FT_VERSION.tar.xz"

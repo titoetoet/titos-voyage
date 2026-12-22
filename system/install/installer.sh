@@ -48,10 +48,11 @@ UNINSTALL_TXT="$US/documents/Titos - uninstall.txt"
 # titos.sh's loop (its pid): Titos or one of its apps is running.
 LOOP_LOCK=${TITOS_LOOP_LOCK:-/tmp/titos-loop.lock}
 FBINK=$US/libkh/bin/fbink
-# tar and df (the tests' can fail, or say there's no room).
+# tar, df and initctl (the tests' can fail, say there's no room, or stand for the Amazon UI's).
 TAR=${TITOS_TAR:-tar}
 GZIP_BIN=${TITOS_GZIP:-gzip}
 DF=${TITOS_DF:-df}
+INITCTL=${TITOS_INITCTL:-initctl}
 # Room kept besides the package (KB), as kindle-install.sh does.
 MARGIN=8192
 
@@ -511,7 +512,7 @@ purge() {
 	if pidof titos > /dev/null 2>&1 || { [ -n "$other" ] && grep -q 'titos\.sh' "/proc/$other/cmdline" 2> /dev/null; }; then
 		purge_stop "Titos is running." "Go back to the Amazon UI first (Titos' menu), then try again."
 	fi
-	if command -v initctl > /dev/null 2>&1 && ! initctl status lab126_gui 2> /dev/null | grep -q 'start/'; then
+	if command -v "$INITCTL" > /dev/null 2>&1 && ! "$INITCTL" status lab126_gui 2> /dev/null | grep -q 'start/'; then
 		purge_stop "The Amazon UI isn't running." "Restart the Kindle, then try again."
 	fi
 

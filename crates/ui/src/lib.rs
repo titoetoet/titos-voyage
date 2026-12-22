@@ -8,6 +8,8 @@ extern crate graphics;
 pub use graphics::{geom, color, unit, device, font, image};
 pub use graphics::{pt, rect, vec2, bndr};
 pub use platform::{kindle, input, gesture, battery, frontlight, lightsensor};
+#[doc(hidden)]
+pub use platform::testing;
 pub mod framebuffer {
     pub use graphics::framebuffer::*;
     pub use platform::kindle_fb::KindleFramebuffer;

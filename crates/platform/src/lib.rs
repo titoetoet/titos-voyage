@@ -12,3 +12,5 @@ pub mod battery;
 pub mod frontlight;
 pub mod lightsensor;
 pub mod kindle_fb;
+#[doc(hidden)]
+pub mod testing;

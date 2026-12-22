@@ -3083,6 +3083,7 @@ mod tests {
 
         /// The notes' folder takes no new file (as when the partition is full), or does again.
         fn full(&self, full: bool) {
+            ui::testing::obey_permissions();
             fs::set_permissions(self.dir.join("data"), fs::Permissions::from_mode(if full { 0o555 } else { 0o755 })).ok();
         }
 

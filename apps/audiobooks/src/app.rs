@@ -2110,6 +2110,7 @@ mod tests {
     /// The library's folder takes no new file (as when the partition is full), or does again.
     fn full(dir: &Path, full: bool) {
         use std::os::unix::fs::PermissionsExt;
+        ui::testing::obey_permissions();
         fs::set_permissions(dir, fs::Permissions::from_mode(if full { 0o555 } else { 0o755 })).unwrap();
     }
 
