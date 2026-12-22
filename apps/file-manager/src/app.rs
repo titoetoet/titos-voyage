@@ -9,8 +9,10 @@
 //! - Copy or Cut, then in another folder: Paste (the bar at the bottom).
 //! - Page-turn buttons, vertical swipes and the arrows at the bottom: pages. Swipe right:
 //!   the parent folder. Home quits.
-//! - Trash: Titos', `<home>/documents/.trash`, emptied from the menu. Outside the home file system, files
-//!   are deleted (asks first).
+//! - Trash: Titos', `<home>/documents/.trash`, emptied from the menu.
+//! - The home (`/mnt/us`) is the top, unless "System folders" is on in the menu: then the whole
+//!   file system is browsed. What the Kindle and Titos need (`fs::is_protected`: all of the
+//!   system, a few names in the home) can be looked at and copied, not moved, renamed or deleted.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -70,6 +72,7 @@ enum Act {
     CancelSelect,
     NewFolder,
     ToggleHidden,
+    ToggleSystem,
     SortBy(Sort),
     OpenTrash,
     EmptyTrash,
@@ -163,7 +166,10 @@ pub struct App {
     rect: Rectangle,
     children: Vec<Box<dyn View>>,
     hub: Hub,
+    home: PathBuf,
     trash_dir: PathBuf,
+    /// The whole file system is browsed, not only the home.
+    system: bool,
     cwd: PathBuf,
     all: Vec<Entry>,
     items: Vec<Entry>,
@@ -192,14 +198,15 @@ pub struct App {
 }
 
 impl App {
-    /// `home`: the documents' root (`/mnt/us`), where it starts the first time; the trash
-    /// is Titos' (`trash_dir`).
+    /// `home`: the documents' root (`/mnt/us`), where it starts the first time, and the top
+    /// unless system folders are shown; the trash is Titos' (`trash_dir`).
     pub fn new(rect: Rectangle, home: &Path, hub: Hub) -> App {
         let prefs = fs::read_to_string(PREFS_PATH).unwrap_or_default();
         let pref = |key: &str| prefs.lines().find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix('='))).map(str::trim);
+        let system = pref("system") == Some("1");
         let cwd = std::env::var("FILE_MANAGER_START").ok().map(PathBuf::from)
             .or_else(|| pref("cwd").map(PathBuf::from))
-            .filter(|p| p.is_dir())
+            .filter(|p| p.is_dir() && (system || p.starts_with(home)))
             .unwrap_or_else(|| home.to_path_buf());
         let mut app = App {
             id: ID_FEEDER.next(),
@@ -207,7 +214,9 @@ impl App {
             children: Vec::new(),
             thumbs: Thumbs::new(hub.clone()),
             hub,
+            home: home.to_path_buf(),
             trash_dir: trash_dir(home),
+            system,
             cwd,
             all: Vec::new(),
             items: Vec::new(),
@@ -236,20 +245,40 @@ impl App {
     }
 
     pub fn save(&self) {
-        let prefs = format!("layout={}\nhidden={}\nsort={}\ncwd={}\ntelex={}\n",
+        let prefs = format!("layout={}\nhidden={}\nsystem={}\nsort={}\ncwd={}\ntelex={}\n",
                             if self.layout == Layout::Grid { "grid" } else { "list" },
-                            self.hidden as u8, self.sort.key(), self.cwd.display(), self.telex as u8);
+                            self.hidden as u8, self.system as u8, self.sort.key(), self.cwd.display(), self.telex as u8);
         // Whole or not at all: cut short, the layout, the order and the last folder were lost.
         ui::titos_file::write_atomic(std::path::Path::new(PREFS_PATH), prefs.as_bytes()).ok();
     }
 
     // ------------------------------------------------------------------ Folder
 
+    /// The top folder: nothing above it is shown.
+    fn top(&self) -> &Path {
+        if self.system { Path::new("/") } else { &self.home }
+    }
+
+    /// The folder above, `None` at the top.
+    fn parent(&self) -> Option<PathBuf> {
+        if self.cwd == self.top() {
+            return None;
+        }
+        self.cwd.parent().filter(|p| p.starts_with(self.top())).map(Path::to_path_buf)
+    }
+
+    /// Why `paths` can't be moved, renamed or deleted, if one of them can't.
+    fn refusal(&self, paths: &[PathBuf]) -> Option<String> {
+        let path = paths.iter().find(|p| files::is_protected(p, &self.home))?;
+        let name = path.file_name().map_or_else(|| "/".into(), |n| n.to_string_lossy());
+        Some(format!("“{}” is needed by the Kindle or Titos: it can only be copied", name))
+    }
+
     fn reload(&mut self) {
         // The folder may be gone (moved, deleted from the PC): its nearest parent.
         while !self.cwd.is_dir() {
-            match self.cwd.parent() {
-                Some(p) => self.cwd = p.to_path_buf(),
+            match self.parent() {
+                Some(p) => self.cwd = p,
                 None => break,
             }
         }
@@ -436,9 +465,10 @@ impl App {
     /// when the path is too long.
     fn crumbs(&self, fonts: &mut Fonts) -> Vec<(String, PathBuf, Rectangle)> {
         let c = self.regions().crumbs;
-        let mut segs: Vec<(String, PathBuf)> = vec![("/".to_string(), PathBuf::from("/"))];
-        let mut acc = PathBuf::from("/");
-        for comp in self.cwd.components().skip(1) {
+        let mut acc = self.top().to_path_buf();
+        let label = if self.system { "/" } else { "Kindle" };
+        let mut segs: Vec<(String, PathBuf)> = vec![(label.to_string(), acc.clone())];
+        for comp in self.cwd.strip_prefix(self.top()).unwrap_or(Path::new("")).components() {
             acc.push(comp);
             segs.push((comp.as_os_str().to_string_lossy().into_owned(), acc.clone()));
         }
@@ -701,15 +731,15 @@ impl App {
         let mut items = vec![
             MenuItem { enabled: !self.in_trash(), ..item("folder-plus", "New folder", Act::NewFolder) },
             MenuItem { checked: self.hidden, ..item("eye", "Hidden files", Act::ToggleHidden) },
+            MenuItem { checked: self.system, ..item("chip", "System folders", Act::ToggleSystem) },
             sort("Sort by name", Sort::Name),
             sort("Sort by date", Sort::Date),
             sort("Sort by size", Sort::Size),
         ];
-        let trash_items = fs::read_dir(&self.trash_dir).map(|mut d| d.next().is_some()).unwrap_or(false);
         if !self.in_trash() {
             items.push(MenuItem { enabled: self.trash_dir.is_dir(), ..item("trash", "Open Trash", Act::OpenTrash) });
         }
-        items.push(MenuItem { enabled: trash_items, ..item("trash", "Empty Trash", Act::EmptyTrash) });
+        items.push(MenuItem { enabled: files::has_trash(&self.trash_dir), ..item("trash", "Empty Trash", Act::EmptyTrash) });
         items.push(item("refresh", "Refresh screen", Act::RefreshScreen));
         items
     }
@@ -760,6 +790,13 @@ impl App {
 
     fn act(&mut self, act: Act, anchor: Rectangle, context: &mut Context, rq: &mut RenderQueue) {
         let targets = self.targets();
+        // The one way to these actions, whatever the button.
+        if matches!(act, Act::Cut | Act::Rename | Act::Trash | Act::Delete) {
+            if let Some(why) = self.refusal(&targets) {
+                self.notify(why);
+                return;
+            }
+        }
         match act {
             Act::Open => {
                 if let [path] = targets.as_slice() {
@@ -830,6 +867,14 @@ impl App {
                 self.hidden = !self.hidden;
                 self.reload();
                 self.save();
+            },
+            Act::ToggleSystem => {
+                self.system = !self.system;
+                if self.cwd.starts_with(self.top()) {
+                    self.save();
+                } else {
+                    self.navigate(self.home.clone());
+                }
             },
             Act::SortBy(sort) => {
                 self.sort = sort;
@@ -977,26 +1022,11 @@ impl App {
                 return;
             },
             Ask::Confirm(Act::EmptyTrash, _) => {
-                let mut failed = 0;
-                let mut unreadable = None;
-                match fs::read_dir(&self.trash_dir) {
-                    Ok(entries) => for entry in entries {
-                        let Ok(entry) = entry else { failed += 1; continue };
-                        // Hidden: Titos' Trash library's own files (its books' reading states).
-                        if entry.file_name().to_string_lossy().starts_with('.') {
-                            continue;
-                        }
-                        if files::remove(&entry.path()).is_err() {
-                            failed += 1;
-                        }
-                    },
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(e) => unreadable = Some(e),
-                }
-                self.notify(match (unreadable, failed) {
-                    (Some(e), _) => format!("Can't read the trash: {}", e),
-                    (None, 0) => "Trash emptied".to_string(),
-                    (None, f) => format!("{} items couldn't be deleted", f),
+                self.notify(match files::empty_trash(&self.trash_dir) {
+                    Ok(0) => "Trash emptied".to_string(),
+                    Ok(1) => "1 item couldn't be deleted: it's still in the Trash".to_string(),
+                    Ok(n) => format!("{} items couldn't be deleted: they're still in the Trash", n),
+                    Err(e) => format!("Can't read the trash: {}", e),
                 });
             },
             Ask::Confirm(_, paths) => {
@@ -1363,7 +1393,7 @@ impl App {
         } else if self.selecting {
             self.selecting = false;
             self.selected.clear();
-        } else if let Some(parent) = self.cwd.parent().map(Path::to_path_buf) {
+        } else if let Some(parent) = self.parent() {
             self.navigate(parent);
         } else {
             // Past the top: back to Titos, as the header's arrow and every app.
@@ -1415,7 +1445,9 @@ impl App {
             let x = f.min.x + px(92.0);
             let max = close.min.x - x - px(10.0);
             if field.text.is_empty() {
-                let folder = self.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
+                let folder = if self.cwd == self.home { "Kindle".to_string() } else {
+                    self.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())
+                };
                 draw_label(fb, fonts, &style, &format!("Search in {}", folder), &f, x, GRAY08);
             } else {
                 draw_label(fb, fonts, &style, &field.text, &f, x, BLACK);
@@ -1776,7 +1808,7 @@ impl View for App {
                         Dir::North => self.turn_page(true, rq),
                         Dir::South => self.turn_page(false, rq),
                         Dir::East if self.sheet.is_none() && !self.selecting => {
-                            if let Some(parent) = self.cwd.parent().map(Path::to_path_buf) {
+                            if let Some(parent) = self.parent() {
                                 self.navigate(parent);
                                 self.redraw(rq);
                             }

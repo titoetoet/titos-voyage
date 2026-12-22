@@ -29,8 +29,12 @@ HOST=${KINDLE_HOST:-kindle}
 DIR=/var/local/$ID
 TITOS_DIR=${KINDLE_APP_DIR:-/var/local/titos}
 
+# Through a file, not a pipe: sh has no pipefail, a failing tar would go unnoticed.
+TMP=$(mktemp)
+trap 'rm -f "$TMP"' EXIT
+tar -C dist -cf "$TMP" .
 scp -q "$ROOT/deploy/kindle-install.sh" "$HOST:/var/tmp/"
-tar -C dist -cf - . | ssh "$HOST" sh /var/tmp/kindle-install.sh "$DIR" "$ID"
+ssh "$HOST" sh /var/tmp/kindle-install.sh "$DIR" "$ID" < "$TMP"
 
 # The pattern's [x]yz: pgrep -f must not match this ssh command line itself.
 first=$(printf '%s' "$ID" | cut -c1)

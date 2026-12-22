@@ -7,11 +7,8 @@ cd "$(dirname "$0")"
 dest=$1
 shift
 version=${PLATO_VERSION:-0.9.45}
+# GitHub's own digest of the asset: gh api repos/baskerville/plato/releases/tags/0.9.45
+sha256=${PLATO_SHA256:-d89b828ff02ae2c835e14476be58b5475c612310a101dae00ad367935cece8cb}
 archive="plato-${version}.zip"
-if ! [ -e "$archive" ] ; then
-	info_url="https://api.github.com/repos/baskerville/plato/releases/tags/${version}"
-	echo "Downloading ${archive}."
-	release_url=$(wget -q -O - "$info_url" | jq -r ".assets[] | select(.name == \"$archive\").browser_download_url")
-	wget -q --show-progress "$release_url"
-fi
+./fetch.sh "https://github.com/baskerville/plato/releases/download/${version}/${archive}" "$archive" "$sha256"
 unzip -o -q "$archive" "$@" -d "$dest"

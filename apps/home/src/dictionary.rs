@@ -27,6 +27,10 @@ const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 /// in memory. A bigger one needs recompressing with `dictzip`.
 const MAX_WHOLE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// The largest index (`.idx.gz`, `.syn.gz`) read, inflated: it's kept in memory, whole. A million
+/// words take about 25 MB.
+const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
+
 pub fn dictionaries_dir() -> PathBuf {
     std::env::var_os("TITOS_DICTIONARIES").map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from(if cfg!(feature = "emulator") { "dictionaries" } else { "/mnt/us/dictionaries" })
@@ -112,13 +116,21 @@ fn matches(data: &[u8], starts: &[u32], key: &[u8]) -> Vec<usize> {
 fn read_maybe_gz(path: &Path) -> Result<Vec<u8>, Error> {
     let bytes = fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
     if bytes.starts_with(&[0x1f, 0x8b]) {
-        let mut out = Vec::new();
-        flate2::read::MultiGzDecoder::new(&bytes[..]).read_to_end(&mut out)
-            .with_context(|| format!("can't inflate {}", path.display()))?;
-        Ok(out)
+        inflate_within(&bytes, MAX_INDEX_BYTES)
+            .with_context(|| format!("can't inflate {}", path.display()))
     } else {
         Ok(bytes)
     }
+}
+
+/// `gz` inflated, if it's no bigger than `max` once inflated.
+fn inflate_within(gz: &[u8], max: u64) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    flate2::read::MultiGzDecoder::new(gz).take(max + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > max {
+        bail!("over {} MB once inflated", max / (1024 * 1024));
+    }
+    Ok(out)
 }
 
 /// A gzipped `.dict` without dictzip's chunk table, inflated, if it's no bigger than
@@ -826,6 +838,18 @@ mod tests {
         assert_eq!(dict.lookup_exact("ran")[0].word, "run");
         assert!(dict.lookup_exact("walk").is_empty());
         assert_eq!(dict.lookup_exact("zebra")[0].definition, "an animal with stripes");
+    }
+
+    #[test]
+    fn index_size_is_capped() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&[0; 3000]).unwrap();
+        let gz = gz.finish().unwrap();
+        assert_eq!(inflate_within(&gz, 3000).unwrap().len(), 3000);
+        assert!(inflate_within(&gz, 2999).is_err());
+        // Several gzip members count together.
+        assert!(inflate_within(&[&gz[..], &gz[..]].concat(), 5000).is_err());
     }
 
     #[test]

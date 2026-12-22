@@ -45,7 +45,20 @@
 JOBMAN=/mnt/us/jobman
 CONFIG=$JOBMAN/ssh/etc/config.toml
 # Kept across reboots (/var/local is ext3), unlike /var/tmp.
-LOG=/var/local/titos/usb-ssh.log
+LOG=${USB_SSH_LOG:-/var/local/titos/usb-ssh.log}
+
+# The log kept small, as power-watch.sh keeps battery.log (/var/local is 232 MB, and a cable
+# that flickers or a silent USB network writes a line every few seconds): over 64 KB, its last
+# 32 KB, from a whole line on. At each start of this script but the ones Titos asks every few
+# seconds (status, cable, drive-status, wifi status), and by `watch` about once an hour.
+cap_log() {
+	[ "$(stat -c %s "$LOG" 2> /dev/null || echo 0)" -gt 65536 ] || return 0
+	tail -c 32768 "$LOG" 2> /dev/null | sed 1d > "$LOG.new" && mv -f "$LOG.new" "$LOG"
+}
+case "$1 $2" in
+	"status "*|"cable "*|"drive-status "*|"wifi status") ;;
+	*) cap_log ;;
+esac
 
 # The cable is in: the charger sees it, or (without that file) a UDC is attached (`configured`,
 # or `1` on this kernel).
@@ -740,7 +753,14 @@ case "$1" in
 		N=0
 		# Turns in a row the cable looked out (see cable()).
 		OUT=0
+		# Turns since the log was last kept small (cap_log): 1200 of them, an hour.
+		TURNS=0
 		while : ; do
+			TURNS=$((TURNS + 1))
+			if [ "$TURNS" -ge 1200 ] ; then
+				TURNS=0
+				cap_log
+			fi
 			if cable ; then
 				[ "$OUT" = 1 ] && [ "$WAS" = 1 ] && echo "$(date) the cable looked out once ($OUT_SEEN), still in" >> "$LOG"
 				OUT=0

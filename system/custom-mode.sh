@@ -20,6 +20,12 @@ STOPPED="$STATE/stopped.list"
 REVERT_PID="$STATE/revert.pid"
 HOLDER_PID="$STATE/holder.pid"
 HOLDER="$BASE/kaf-holder.lua"
+# Chạy từ bản dự phòng trong thư mục Titos (scripts/kindle/, khi /mnt/us/custom bị xoá hoặc /mnt/us
+# stale): holder nằm cạnh script. Không có nó thì nút nguồn không đưa máy vào sleep được.
+SELF_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+if [ ! -f "$HOLDER" ] && [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/kaf-holder.lua" ]; then
+    HOLDER=$SELF_DIR/kaf-holder.lua
+fi
 LOG="$BASE/custom-mode.log"
 ESCAPE=${CUSTOM_ESCAPE:-/mnt/us/DISABLE_LAUNCHER}
 
@@ -119,7 +125,9 @@ holder_start() {
     fi
     # Log không ghi được (cũng vì /mnt/us): holder vẫn phải chạy (một redirect lỗi thì lệnh không chạy).
     out=$LOG
-    { : >> "$LOG"; } 2>/dev/null || out=/dev/null
+    # `true`, không phải `:`: redirect lỗi trên builtin đặc biệt làm cả script thoát (ash của BusyBox
+    # và bash đều vậy), tức là chết ngay ở đây, giữa lúc vào custom mode, đúng trường hợp này.
+    { true >> "$LOG"; } 2>/dev/null || out=/dev/null
     lua "$holder" >> "$out" 2>&1 &
     echo $! > "$HOLDER_PID"
     log "holder frameworkStarted chạy (pid $!)"
@@ -316,7 +324,8 @@ cmd_off() {
     # Job nào vẫn chưa lên lại thì mới start tay. Job không lên được thì giữ trong danh sách, để
     # lần `off` sau thử lại thay vì báo "không có gì để bật lại". GUI tính là lên khi kppmainapp chạy.
     left=$STOPPED.left
-    : > "$left"
+    # `true`, không phải `:` (xem holder_start): không ghi được thì vẫn phải đi tiếp.
+    { true > "$left"; } 2>/dev/null
     while read -r job; do
         case $job in
             "$GUI") is_running "$GUI" && gui_up || echo "$job" >> "$left" ;;

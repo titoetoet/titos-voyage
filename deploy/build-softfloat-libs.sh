@@ -19,7 +19,9 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 FT_VERSION=${FT_VERSION:-2.13.3}
+FT_SHA256=${FT_SHA256:-0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289}
 HB_VERSION=${HB_VERSION:-10.2.0}
+HB_SHA256=${HB_SHA256:-620e3468faec2ea8685d32c46a58469b850ef63040b3565cde05959825b48227}
 GLIBC=${KINDLE_GLIBC:-2.19}
 TARGET="arm-linux-gnueabi.$GLIBC"
 CPU=cortex_a9
@@ -32,11 +34,10 @@ mkdir -p "$SRC" "$OUT" "$BUILD"
 rm -f "$OUT/.cpu"
 cd "$SRC"
 
-fetch() { # url file
-	[ -e "$2" ] || { echo "Downloading $1"; curl -fsSL --retry 3 -o "$2.part" "$1" && mv "$2.part" "$2"; }
-}
-fetch "https://download.savannah.gnu.org/releases/freetype/freetype-$FT_VERSION.tar.xz" "freetype-$FT_VERSION.tar.xz"
-fetch "https://github.com/harfbuzz/harfbuzz/releases/download/$HB_VERSION/harfbuzz-$HB_VERSION.tar.xz" "harfbuzz-$HB_VERSION.tar.xz"
+"$ROOT/deploy/fetch.sh" "https://download.savannah.gnu.org/releases/freetype/freetype-$FT_VERSION.tar.xz" \
+	"freetype-$FT_VERSION.tar.xz" "$FT_SHA256"
+"$ROOT/deploy/fetch.sh" "https://github.com/harfbuzz/harfbuzz/releases/download/$HB_VERSION/harfbuzz-$HB_VERSION.tar.xz" \
+	"harfbuzz-$HB_VERSION.tar.xz" "$HB_SHA256"
 [ -d "freetype-$FT_VERSION" ] || tar xf "freetype-$FT_VERSION.tar.xz"
 [ -d "harfbuzz-$HB_VERSION" ] || tar xf "harfbuzz-$HB_VERSION.tar.xz"
 

@@ -221,6 +221,27 @@ fn gap() -> f32 {
     24.0
 }
 
+/// The most room a layout's `margin`, `gap`, `top` and `bottom` can take.
+const MAX_ROOM: f32 = 400.0;
+/// The tallest a row or block can ask to be: more than any of the screens.
+const MAX_HEIGHT: f32 = 2000.0;
+
+/// `value` is a length from 0 to `max` pixels.
+fn length(name: &str, value: f32, max: f32) -> Result<(), String> {
+    if (0.0..=max).contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("{} {} isn't between 0 and {}", name, value, max))
+    }
+}
+
+fn heights(height: Height, min_height: f32) -> Result<(), String> {
+    if let Height::Px(h) = height {
+        length("height", h, MAX_HEIGHT)?;
+    }
+    length("min-height", min_height, MAX_HEIGHT)
+}
+
 /// Reads a layout's file, and checks it.
 pub fn parse(text: &str) -> Result<Layout, String> {
     let layout: Layout = toml::from_str(text).map_err(|e| e.to_string())?;
@@ -229,6 +250,9 @@ pub fn parse(text: &str) -> Result<Layout, String> {
     }
     if layout.rows.is_empty() {
         return Err("no rows".to_string());
+    }
+    for (name, value) in [("margin", layout.margin), ("gap", layout.gap), ("top", layout.top), ("bottom", layout.bottom)] {
+        length(name, value, MAX_ROOM)?;
     }
     fn check(block: &Block, depth: usize) -> Result<(), String> {
         if !block.kind.in_files() {
@@ -258,6 +282,7 @@ pub fn parse(text: &str) -> Result<Layout, String> {
         if !stacks && !block.blocks.is_empty() {
             return Err(format!("blocks in a {:?}", block.kind).to_lowercase());
         }
+        heights(block.height, block.min_height)?;
         if depth > 3 {
             return Err("blocks nested too deep".to_string());
         }
@@ -269,6 +294,10 @@ pub fn parse(text: &str) -> Result<Layout, String> {
         }
         if row.blocks.iter().filter_map(|b| b.width).sum::<f32>() > 100.0 {
             return Err("a row wider than 100%".to_string());
+        }
+        heights(row.height, row.min_height)?;
+        if let Some(g) = row.gap {
+            length("gap", g, MAX_ROOM)?;
         }
         row.blocks.iter().try_for_each(|b| check(b, 0))?;
     }
@@ -490,6 +519,31 @@ mod tests {
 
     fn metrics() -> Metrics<'static> {
         Metrics { px: &|v| v as i32, card_inset: 6 }
+    }
+
+    #[test]
+    fn lengths_are_checked() {
+        let layout = |top: &str, row: &str, block: &str| {
+            parse(&format!("name = \"x\"\n{}\n[[row]]\n{}\nblocks = [{{ kind = \"column\", blocks = [{{ kind = \"library\"{} }}] }}]", top, row, block))
+        };
+        assert!(layout("margin = 0\ntop = 400", "height = 2000\nmin-height = 0\ngap = 0", ", height = \"rest\"").is_ok());
+        for bad in ["-1", "401", "nan", "inf", "1e30"] {
+            for name in ["margin", "gap", "top", "bottom"] {
+                assert!(layout(&format!("{} = {}", name, bad), "", "").unwrap_err().contains(name), "{} {}", name, bad);
+            }
+            assert!(layout("", &format!("gap = {}", bad), "").is_err(), "row gap {}", bad);
+        }
+        for bad in ["-1", "2001", "nan", "-inf"] {
+            for name in ["height", "min-height"] {
+                assert!(layout("", &format!("{} = {}", name, bad), "").is_err(), "row {} {}", name, bad);
+                assert!(layout("", "", &format!(", {} = {}", name, bad)).is_err(), "block {} {}", name, bad);
+            }
+        }
+        for id in ["dashboard", "wibu"] {
+            assert!(load_from(Path::new("/nonexistent"), id).is_some(), "{}", id);
+        }
+        assert!(parse(CLASSIC_SKETCH).unwrap_err().contains("unknown block"));
+        assert!(sketch(Path::new("/nonexistent"), "classic").is_some());
     }
 
     #[test]

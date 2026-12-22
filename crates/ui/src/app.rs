@@ -16,7 +16,7 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 use anyhow::{Context as ResultExt, Error};
@@ -27,8 +27,8 @@ use crate::device::{Device, CURRENT_DEVICE};
 use crate::font::Fonts;
 use crate::framebuffer::{Framebuffer, KindleFramebuffer, UpdateMode};
 use crate::frontlight::{Frontlight, LightLevels};
-use crate::gesture::gesture_events;
-use crate::input::{device_events, display_rotate_event, raw_events, DeviceEvent};
+use crate::gesture::gesture_events_into;
+use crate::input::{device_events, display_rotate_event, raw_events, DeviceEvent, FingerStatus};
 use crate::kindle;
 use crate::lightsensor::LightSensor;
 use crate::notification::Notification;
@@ -224,7 +224,7 @@ pub fn dispatch<A: App>(app: &mut A, evt: &Event, hub: &Hub, bus: &mut Bus,
                     app.children_mut().push(Box::new(notif) as Box<dyn View>);
                 }
             }
-            if !quick_panel::open_in(app, evt, rq, context) {
+            if !quick_panel::open_in(app, evt, hub, rq, context) {
                 handle_event(app, evt, hub, bus, rq, context);
             }
         },
@@ -244,14 +244,66 @@ fn forward<T: Send + 'static>(rx: Receiver<T>, tx: &Sender<Event>, wrap: fn(T) -
     });
 }
 
-fn clock_ticks(tx: &Sender<Event>) {
+/// Queues `evt` behind `pending`. A finger's move takes the place of the move of the same
+/// finger still waiting at the end of the queue (other fingers' moves between them or not):
+/// when the loop is behind (a slow draw), the views get where the finger is, not every
+/// point it went through. Never across another kind of event: their order stays. (The
+/// gesture recognizer, ahead of the loop, still gets every point.)
+fn enqueue(pending: &mut VecDeque<Event>, evt: Event) -> bool {
+    if let Event::Device(DeviceEvent::Finger { status: FingerStatus::Motion, id, .. }) = evt {
+        for queued in pending.iter_mut().rev() {
+            match queued {
+                Event::Device(DeviceEvent::Finger { status: FingerStatus::Motion, id: other, .. }) => {
+                    if *other == id {
+                        *queued = evt;
+                        return false;
+                    }
+                },
+                _ => break,
+            }
+        }
+    }
+    pending.push_back(evt);
+    true
+}
+
+/// The next event of the loop: everything that waits in `rx` is taken at once (`enqueue`).
+fn next_event(rx: &Receiver<Event>, pending: &mut VecDeque<Event>, dropped: &mut usize) -> Option<Event> {
+    if pending.is_empty() {
+        pending.push_back(rx.recv().ok()?);
+    }
+    while let Ok(evt) = rx.try_recv() {
+        if !enqueue(pending, evt) {
+            *dropped += 1;
+        }
+    }
+    pending.pop_front()
+}
+
+/// A `ClockTick` at each minute. The returned sender re-aims it: a tick at once, then at the
+/// next minute by the clock. For a wake-up: the wait for the minute doesn't advance while the
+/// Kindle is suspended, so the first tick after it came up to a minute late (the clock on
+/// the screen, a reminder).
+fn clock_ticks(tx: &Sender<Event>) -> Sender<()> {
+    let (aim, aimed) = mpsc::channel();
     let tx = tx.clone();
-    thread::spawn(move || loop {
-        thread::sleep(until_next_minute());
+    thread::spawn(move || tick(&tx, &aimed, until_next_minute));
+    aim
+}
+
+fn tick(tx: &Sender<Event>, aimed: &Receiver<()>, until_next: fn() -> Duration) {
+    loop {
+        match aimed.recv_timeout(until_next()) {
+            // The minute, or a wake-up: a tick now. Several wake-ups waiting are one.
+            Err(RecvTimeoutError::Timeout) => (),
+            Ok(()) => while aimed.try_recv().is_ok() {},
+            // Nobody to re-aim it (the emulator): the minutes only.
+            Err(RecvTimeoutError::Disconnected) => thread::sleep(until_next()),
+        }
         if tx.send(Event::ClockTick).is_err() {
             break;
         }
-    });
+    }
 }
 
 /// The app on the Kindle, until it quits.
@@ -293,13 +345,12 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
     if let Some(path) = inputs.accelerometer {
         kindle::accelerometer_events(path, raw_sender.clone());
     }
-    let touch_screen = gesture_events(device_events(raw_receiver, context.display, context.button_scheme));
-
     let (tx, rx) = mpsc::channel();
-    forward(touch_screen, &tx, |evt| evt);
+    // The gestures' thread sends straight into the hub.
+    gesture_events_into(device_events(raw_receiver, context.display, context.button_scheme), tx.clone());
     forward(kindle::system_events(), &tx, Event::Device);
     forward(termination, &tx, Event::Device);
-    clock_ticks(&tx);
+    let ticker = clock_ticks(&tx);
     println!("[{:7.1} ms] input and system event threads", ms(start));
 
     let mut app = make(&mut context, &tx)?;
@@ -320,12 +371,24 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
     let mut unread: Vec<String> = Vec::new();
     println!("{} is running.", spec.name);
 
-    while let Ok(evt) = rx.recv() {
+    // What waits behind the event being handled, and how many moves were folded (trace).
+    let mut pending = VecDeque::new();
+    let mut folded = 0;
+    while let Some(evt) = next_event(&rx, &mut pending, &mut folded) {
         let started = Instant::now();
+        if trace && folded > 0 {
+            eprintln!("    {} finger moves folded, {} events waiting", folded, pending.len());
+        }
+        folded = 0;
         if trace && !matches!(evt, Event::ClockTick | Event::Device(DeviceEvent::Finger { .. }) | Event::Device(DeviceEvent::UserActivity)) {
             let mut line = format!("{:?}", evt);
             line.truncate(line.char_indices().nth(120).map_or(line.len(), |(i, _)| i));
             eprintln!("[{:9.1} ms] {}", ms(start), line);
+        }
+        // Awake for a moment behind the sleep screen (an alarm, the charger): the minute ticker
+        // is re-aimed, as when waking up (below).
+        if let Event::Device(DeviceEvent::WakeupFromSuspend) = evt {
+            ticker.send(()).ok();
         }
         match evt {
             Event::Device(DeviceEvent::ScreenSaverOn) => {
@@ -340,6 +403,9 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
             Event::Device(DeviceEvent::ScreenSaverOff) if !asleep => (),
             Event::Device(DeviceEvent::ScreenSaverOff) => {
                 asleep = false;
+                // The clock and the reminders now, not when the minute that was being
+                // waited for before the suspend ends.
+                ticker.send(()).ok();
                 app.on_wake();
                 rq.add(RenderData::new(app.id(), *app.rect(), UpdateMode::Full));
                 if let Some(n) = turned.take() {
@@ -463,7 +529,7 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
 
     let (tx, rx) = mpsc::channel();
     let (ty, ry) = mpsc::channel();
-    forward(gesture_events(ry), &tx, |evt| evt);
+    gesture_events_into(ry, tx.clone());
     clock_ticks(&tx);
 
     let (script_tx, script_rx) = mpsc::channel::<ScriptCommand>();
@@ -562,6 +628,7 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gesture::GestureEvent;
 
     // Canonical rotations (0: upright portrait), written to each device's framebuffer values.
     fn devices() -> [Device; 2] {
@@ -587,6 +654,61 @@ mod tests {
         let kv = Device::kindle_voyage();
         assert!(rotation_allowed_on(&kv, None, 3, false));
         assert!(!rotation_allowed_on(&kv, None, 0, false));
+    }
+
+    fn moved(id: i32, x: i32) -> Event {
+        Event::Device(DeviceEvent::Finger { id, time: 0.0, status: FingerStatus::Motion, position: pt!(x, 0) })
+    }
+
+    fn summary(pending: &VecDeque<Event>) -> Vec<String> {
+        pending.iter().map(|e| match e {
+            Event::Device(DeviceEvent::Finger { id, status, position, .. }) => format!("{} {:?} {}", id, status, position.x),
+            Event::Gesture(_) => "gesture".to_string(),
+            other => format!("{:?}", other),
+        }).collect()
+    }
+
+    // Only the last waiting move of each finger is kept, in its place; a move never jumps
+    // over a lift, a landing or a gesture.
+    #[test]
+    fn waiting_moves_are_folded() {
+        let (tx, rx) = mpsc::channel();
+        let up = Event::Device(DeviceEvent::Finger { id: 0, time: 0.0, status: FingerStatus::Up, position: pt!(30, 0) });
+        for evt in [moved(0, 10), moved(1, 100), moved(0, 20), moved(1, 110), moved(0, 30), up,
+                    Event::Gesture(GestureEvent::Tap(pt!(30, 0))), moved(1, 120), Event::ClockTick, moved(1, 130), moved(1, 140)] {
+            tx.send(evt).unwrap();
+        }
+        let (mut pending, mut dropped) = (VecDeque::new(), 0);
+        let first = next_event(&rx, &mut pending, &mut dropped).unwrap();
+        pending.push_front(first);
+        assert_eq!(summary(&pending), ["0 Motion 30", "1 Motion 110", "0 Up 30", "gesture", "1 Motion 120", "ClockTick", "1 Motion 140"]);
+        assert_eq!(dropped, 4);
+        // Nothing waiting: the loop blocks on the channel, and ends with it.
+        pending.clear();
+        tx.send(moved(0, 1)).unwrap();
+        assert!(next_event(&rx, &mut pending, &mut dropped).is_some());
+        drop(tx);
+        assert!(next_event(&rx, &mut pending, &mut dropped).is_none());
+    }
+
+    // The ticker waits for the minute (here: far away), but ticks at once when re-aimed,
+    // once for several wake-ups; left alone it ticks at each "minute".
+    #[test]
+    fn ticker_re_aims() {
+        let (tx, rx) = mpsc::channel();
+        let (aim, aimed) = mpsc::channel();
+        thread::spawn(move || tick(&tx, &aimed, || Duration::from_secs(30)));
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+        aim.send(()).unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::ClockTick)));
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+
+        let (tx, rx) = mpsc::channel();
+        let (_aim, aimed) = mpsc::channel();
+        thread::spawn(move || tick(&tx, &aimed, || Duration::from_millis(20)));
+        for _ in 0..3 {
+            assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::ClockTick)));
+        }
     }
 
     #[test]

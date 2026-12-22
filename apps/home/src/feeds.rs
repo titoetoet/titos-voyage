@@ -6,7 +6,8 @@
 //! - `thumbs/`: grayscale thumbnails of the articles' lead images;
 //! - `articles/`: the full text of the articles, taken from their web pages (most feeds
 //!   only carry a summary), see `crate::readable`. They're downloaded after each update
-//!   (`prefetch_articles`), so they can be read offline.
+//!   (`prefetch_articles`), so they can be read offline;
+//! - `no-article.json`: the items whose page has no article to find, not downloaded again.
 //!
 //! Each feed keeps its `MAX_ITEMS_PER_FEED` most recent items (saved ones stay), and a dropped
 //! item takes its thumbnail and article with it: about 13 MB for the 13 default feeds, ~1 MB
@@ -27,17 +28,34 @@ use anyhow::{Error, format_err};
 use chrono::{DateTime, Local, TimeZone, Utc};
 use serde::{Serialize, Deserialize};
 use crate::helpers::decode_entities;
+use ui::net::{Fetched, FetchError};
 
 pub const FEEDS_DIR: &str = "feeds";
 const CONFIG_FILE: &str = "feeds.toml";
 const ITEMS_FILE: &str = "items.json";
 const THUMBS_DIR: &str = "thumbs";
 const ARTICLES_DIR: &str = "articles";
+const NO_ARTICLE_FILE: &str = "no-article.json";
+/// How long a page without an article is remembered (seconds): its item is gone from the feed by
+/// then, most of the time.
+const NO_ARTICLE_FOR: i64 = 30 * 24 * 60 * 60;
+/// The same when the page may not be the site's (`authentic`).
+const UNSURE_FOR: i64 = 6 * 60 * 60;
 /// Bumped when `crate::readable` gets better: the articles saved before are fetched again.
 const ARTICLES_VERSION: u32 = 2;
 /// A feed item with this much text (plain, in characters) is read as is, without
 /// downloading its page.
 const FULL_CONTENT_LEN: usize = 1500;
+
+/// A larger feed, picture or page is refused: several are downloaded at once, in memory.
+/// A feed with its articles in full is a few MB, inflated (which is what counts here): refused, none
+/// of its articles would show.
+const MAX_FEED_SIZE: u64 = 8 << 20;
+const MAX_IMAGE_SIZE: u64 = 3 << 20;
+pub const MAX_PAGE_SIZE: u64 = 5 << 20;
+/// A picture of more pixels isn't decoded for its thumbnail: a few MB can hold a huge one
+/// (a progressive JPEG takes several bytes per pixel, in each of the threads making thumbnails).
+const MAX_IMAGE_PIXELS: u64 = 16_000_000;
 
 /// Articles kept per feed (saved articles are always kept).
 const MAX_ITEMS_PER_FEED: usize = 40;
@@ -521,36 +539,41 @@ pub fn host(url: &str) -> String {
 
 // ------------------------------------------------------------------ Fetching
 
-/// Downloads `url` with curl.
-pub fn download(url: &str, max_time: u32) -> Result<Vec<u8>, Error> {
-    curl(url, None, max_time)
+/// Downloads `url` with curl, `max_size` bytes at most.
+pub fn download(url: &str, max_time: u32, max_size: u64) -> Result<Vec<u8>, Error> {
+    curl(url, None, max_time, max_size).map(|page| page.body)
 }
 
 /// GET `url`, or POST the form `body` to it.
-fn curl(url: &str, body: Option<&str>, max_time: u32) -> Result<Vec<u8>, Error> {
+fn curl(url: &str, body: Option<&str>, max_time: u32, max_size: u64) -> Result<Fetched, Error> {
     // Wi-Fi may have been turned off to save the battery (`ui::net`).
-    ui::net::ensure_online(ui::net::WAIT);
+    let online = ui::net::ensure_online(ui::net::WAIT);
+    // Tried all the same when it doesn't come back (`prefetch_articles` knows this error).
+    request(url, body, max_time, max_size).map_err(|e| if online || e.is::<Useless>() { e } else { format_err!("no connection") })
+}
+
+fn request(url: &str, body: Option<&str>, max_time: u32, max_size: u64) -> Result<Fetched, Error> {
     let mut command = Command::new("curl");
-    command.args(["-fsSL", "--compressed", "--max-redirs", "5"])
-           .args(["-m", &max_time.to_string(), "--connect-timeout", "10"])
+    command.args(["--max-redirs", "5", "-m", &max_time.to_string(), "--connect-timeout", "10"])
            .args(["-A", "Mozilla/5.0 (Linux; Kindle) Titos/1.0 RSS"]);
     if let Some(body) = body {
         command.args(["-H", "Content-Type: application/x-www-form-urlencoded;charset=UTF-8"])
                .args(["--data-binary", body]);
     }
-    let output = command.arg("--").arg(url).output()?;
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let message = message.strip_prefix("curl: ").unwrap_or(&message).to_string();
-        return Err(format_err!("{}", if message.is_empty() { format!("curl failed ({})", output.status) } else { message }));
-    }
-    Ok(output.stdout)
+    ui::net::fetch(&mut command, url, max_size).map_err(|e| match e {
+        FetchError::TooLarge => too_large(max_size),
+        FetchError::Failed(message) => format_err!("{}", message),
+    })
+}
+
+fn too_large(max_size: u64) -> Error {
+    Useless::TooLarge(max_size).into()
 }
 
 /// Downloads and parses one feed.
 pub fn fetch(feed: &Feed) -> FetchResult {
     let now = Utc::now().timestamp();
-    match download(&feed.url, 40).and_then(|buf| parse_feed(&decode_text(&buf), &feed.url, now)) {
+    match download(&feed.url, 40, MAX_FEED_SIZE).and_then(|buf| parse_feed(&decode_text(&buf), &feed.url, now)) {
         Ok((title, items)) => FetchResult { url: feed.url.clone(), title, items: Ok(items) },
         Err(e) => FetchResult { url: feed.url.clone(), title: None, items: Err(format!("{:#}", e)) },
     }
@@ -567,7 +590,10 @@ pub fn make_thumb(item: &Item) -> bool {
     if path.exists() {
         return false;
     }
-    let result = download(url, 30).and_then(|buf| {
+    let result = download(url, 30, MAX_IMAGE_SIZE).and_then(|buf| {
+        if !decodable(&buf) {
+            return Err(format_err!("unsupported or oversized image"));
+        }
         let thumb = crate::document::image::thumbnail_gray(&buf, THUMB_WIDTH, THUMB_HEIGHT)
             .ok_or_else(|| format_err!("unsupported or corrupt image"))?;
         if let Some(parent) = path.parent() {
@@ -588,13 +614,91 @@ pub fn make_thumb(item: &Item) -> bool {
     }
 }
 
+/// Whether the picture's header says a size worth decoding.
+fn decodable(buf: &[u8]) -> bool {
+    image::ImageReader::new(io::Cursor::new(buf)).with_guessed_format().ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .is_some_and(|(width, height)| width as u64 * height as u64 <= MAX_IMAGE_PIXELS)
+}
+
+/// The page itself is why it has no article: downloading it again gives the same.
+#[derive(Debug)]
+enum Useless {
+    /// `sure`: the page is the site's own (`authentic`), not a Wi-Fi network's sign-in page.
+    NoArticle { sure: bool },
+    TooLarge(u64),
+}
+
+impl Useless {
+    /// How long it's remembered (seconds).
+    fn lasts(&self) -> i64 {
+        match self {
+            Useless::NoArticle { sure: false } => UNSURE_FOR,
+            _ => NO_ARTICLE_FOR,
+        }
+    }
+}
+
+/// Whether what `link` gave comes from its site for sure: a Wi-Fi network that wants a sign-in
+/// first (a hotel's) answers http links itself, or sends them to its own page, but can't pass for
+/// an https site.
+fn authentic(link: &str, from: &str) -> bool {
+    link.starts_with("https://") && from.starts_with("https://") && host(link) == host(from)
+}
+
+impl std::fmt::Display for Useless {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Useless::NoArticle { .. } => write!(f, "no article found in the page"),
+            Useless::TooLarge(max) => write!(f, "over {} MB", max >> 20),
+        }
+    }
+}
+
+impl std::error::Error for Useless {}
+
+/// The items whose page is `Useless`, and until when that's taken for granted (`NO_ARTICLE_FILE`): Titos starts
+/// again after every app, and would download them all again.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct NoArticle {
+    /// `ARTICLES_VERSION`: a better `crate::readable` has another go at them.
+    version: u32,
+    items: HashMap<String, i64>,
+}
+
+impl NoArticle {
+    fn load(dir: &Path, now: i64) -> NoArticle {
+        let mut known: NoArticle = fs::read_to_string(dir.join(NO_ARTICLE_FILE)).ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .filter(|known: &NoArticle| known.version == ARTICLES_VERSION)
+            .unwrap_or_default();
+        known.version = ARTICLES_VERSION;
+        known.items.retain(|_, until| (1..=NO_ARTICLE_FOR).contains(&until.saturating_sub(now)));
+        known
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.items.contains_key(&id_hash(id))
+    }
+
+    fn add(&mut self, id: &str, why: &Useless, now: i64, dir: &Path) {
+        self.items.insert(id_hash(id), now + why.lasts());
+        let saved = serde_json::to_vec(self).map_err(Error::from)
+            .and_then(|buf| write_atomically(&dir.join(NO_ARTICLE_FILE), &buf));
+        if let Err(e) = saved {
+            eprintln!("Can't save {}: {:#}.", NO_ARTICLE_FILE, e);
+        }
+    }
+}
+
 /// Downloads the web page of `item` and saves the article's text found in it
 /// (see `Item::cached_article`).
 pub fn fetch_article(item: &Item) -> Result<(), Error> {
     let link = resolve_link(&item.link)?;
-    let page = download(&link, 25)?;
-    let body = crate::readable::article(&decode_text(&page), &link)
-        .ok_or_else(|| format_err!("no article found in the page"))?;
+    let page = curl(&link, None, 25, MAX_PAGE_SIZE)?;
+    let body = crate::readable::article(&decode_text(&page.body), &link)
+        .ok_or_else(|| Useless::NoArticle { sure: authentic(&link, &page.url) })?;
     let path = item.article_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -611,16 +715,19 @@ const PREFETCH_THREADS: usize = 3;
 
 /// Downloads the full text of `items` that need it (`Item::needs_article`), newest first,
 /// one site at a time per thread (`PREFETCH_THREADS` of them), so they read in full
-/// offline. Returns how many were saved. Pages without an article aren't tried again until
-/// Titos restarts.
+/// offline. Returns how many were saved. Pages without an article aren't tried again
+/// (`NoArticle`), those that failed otherwise not until Titos restarts.
 pub fn prefetch_articles(mut items: Vec<Item>) -> usize {
     static FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let feeds_dir = Path::new(FEEDS_DIR);
+    let no_article = Mutex::new(NoArticle::load(feeds_dir, Utc::now().timestamp()));
     items.sort_by(|a, b| b.published.cmp(&a.published));
     let mut by_host: Vec<(String, Vec<Item>)> = Vec::new();
     {
         let failed = FAILED.lock().unwrap();
+        let no_article = no_article.lock().unwrap();
         for item in items {
-            if !item.needs_article() || failed.contains(&item.id) {
+            if !item.needs_article() || failed.contains(&item.id) || no_article.contains(&item.id) {
                 continue;
             }
             let host = host(&item.link);
@@ -653,7 +760,11 @@ pub fn prefetch_articles(mut items: Vec<Item>) -> usize {
                             if ["resolve host", "onnect", "timed out"].iter().any(|m| message.contains(m)) {
                                 break;
                             }
-                            FAILED.lock().unwrap().push(item.id.clone());
+                            if let Some(why) = e.downcast_ref::<Useless>() {
+                                no_article.lock().unwrap().add(&item.id, why, Utc::now().timestamp(), feeds_dir);
+                            } else {
+                                FAILED.lock().unwrap().push(item.id.clone());
+                            }
                         },
                     }
                 }
@@ -692,7 +803,7 @@ fn google_news_target(link: &str) -> Result<String, Error> {
     let id = link.split("/articles/").nth(1).and_then(|rest| rest.split(['?', '#', '/']).next())
                  .filter(|id| !id.is_empty())
                  .ok_or_else(|| format_err!("not a Google News article link"))?;
-    let page = decode_text(&download(&format!("https://news.google.com/rss/articles/{}", id), 25)?);
+    let page = decode_text(&download(&format!("https://news.google.com/rss/articles/{}", id), 25, MAX_PAGE_SIZE)?);
     let attr = |name: &str| {
         let start = page.find(&format!("{}=\"", name))? + name.len() + 2;
         page[start..].find('"').map(|end| page[start..start + end].to_string())
@@ -705,7 +816,7 @@ fn google_news_target(link: &str) -> Result<String, Error> {
         id, timestamp.parse::<i64>().unwrap_or(0), signature]);
     let form = serde_json::json!([[["Fbv4je", request.to_string(), null, "generic"]]]).to_string();
     let body = format!("f.req={}", percent_encoding::utf8_percent_encode(&form, percent_encoding::NON_ALPHANUMERIC));
-    let answer = decode_text(&curl("https://news.google.com/_/DotsSplashUi/data/batchexecute", Some(&body), 25)?);
+    let answer = decode_text(&curl("https://news.google.com/_/DotsSplashUi/data/batchexecute", Some(&body), 25, MAX_PAGE_SIZE)?.body);
     google_news_answer(&answer).ok_or_else(|| format_err!("unexpected answer from Google News"))
 }
 
@@ -874,9 +985,8 @@ pub(crate) fn parse_tag(input: &str) -> (Element, bool, usize) {
                         value = decode_entities(&input[start..i]).into_owned();
                     }
                 }
-                if key.is_empty() {
-                    i += 1;
-                } else {
+                // No name (`="x"`): dropped. `i` is past its `=` already, on a character boundary.
+                if !key.is_empty() {
                     elem.attrs.push((key, value));
                 }
             },
@@ -1438,6 +1548,119 @@ mod tests {
         assert_eq!(sanitize_html(html),
                    "<p>One</p><p>Two \u{a0}<br/>three<div>x<span>y</span></div>\
                     <ul><li>a</li><li>b</li></ul><a href=\"/l?a=1&amp;b=2\">l</a></p>");
+    }
+
+    #[test]
+    fn malformed_attributes() {
+        // An attribute without a name, right before a letter of several bytes.
+        let (elem, _, len) = parse_tag("<a =\"x\"é>");
+        assert_eq!((elem.attrs, len), (vec![("é".to_string(), String::new())], "<a =\"x\"é>".len()));
+        // Nor does it take the tag's end with it.
+        assert_eq!(sanitize_html("<p =\"x\">Một</p><p =>Hai</p>"), "<p>Một</p><p>Hai</p>");
+        assert_eq!(sanitize_html("<a ==\"x\"é href='/ộ'>đ</a>"), "<a href=\"/ộ\">đ</a>");
+    }
+
+    /// Any soup of these pieces: nothing panics, and the tags' lengths stay in the text.
+    #[test]
+    fn tag_soup() {
+        const PIECES: &[&str] = &["<", ">", "/", "=", "\"", "'", " ", "a", "é", "ộ", "\u{1f600}", "<a", "<img", "src", "&", ";",
+                                  "&#x1ed9;", "<!--", "-->", "<![CDATA[", "]]>", "</", "<?", "<!", "<font", "</font>", "İ"];
+        let mut seed: u32 = 1;
+        for _ in 0..2_000 {
+            let mut soup = String::new();
+            for _ in 0..12 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                soup.push_str(PIECES[(seed >> 16) as usize % PIECES.len()]);
+            }
+            sanitize_html(&soup);
+            parse_xml(&soup);
+            first_img(&soup);
+            google_news_summary(&soup, "a");
+            hnrss_summary(&soup);
+            crate::readable::article(&soup, "https://example.com/");
+            for (i, _) in soup.match_indices('<') {
+                assert!(soup[i..].is_char_boundary(parse_tag(&soup[i..]).2), "{}", soup);
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_pictures_are_not_decoded() {
+        let png = |width, height| {
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageLuma8(image::GrayImage::new(width, height))
+                .write_to(&mut io::Cursor::new(&mut buf), image::ImageFormat::Png).unwrap();
+            buf
+        };
+        assert!(decodable(&png(1200, 800)));
+        // Its header is enough to refuse it.
+        let mut huge = png(1, 1);
+        huge[16..20].copy_from_slice(&5000u32.to_be_bytes());
+        huge[20..24].copy_from_slice(&5000u32.to_be_bytes());
+        let crc = png_crc(&huge[12..29]);
+        huge[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert!(!decodable(&huge));
+        assert!(!decodable(b"not a picture"));
+    }
+
+    fn png_crc(data: &[u8]) -> u32 {
+        !data.iter().fold(!0u32, |crc, &b| (0..8).fold(crc ^ b as u32, |c, _| (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())))
+    }
+
+    /// curl against a server of our own: the size caps hold whatever the server says.
+    #[test]
+    fn downloads_are_capped() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (header, body) in [("Content-Length: 1000\r\n", 1000), ("Content-Length: 3000\r\n", 3000), ("", 3000)] {
+                let mut stream = listener.accept().unwrap().0;
+                stream.read(&mut [0; 4096]).ok();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\n{}Connection: close\r\n\r\n", header).as_bytes()).ok();
+                stream.write_all(&vec![b'a'; body]).ok();
+            }
+        });
+        assert_eq!(request(&url, None, 5, 2000).unwrap().body.len(), 1000);
+        for _ in 0..2 {
+            assert!(request(&url, None, 5, 2000).err().unwrap().to_string().starts_with("over"));
+        }
+        // Other protocols aren't followed.
+        assert!(request("file:///etc/hostname", None, 5, 2000).is_err());
+    }
+
+    #[test]
+    fn pages_without_an_article_are_remembered() {
+        let dir = std::env::temp_dir().join(format!("titos-no-article-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let now = 1_000_000_000;
+        let sure = Useless::NoArticle { sure: true };
+        NoArticle::load(&dir, now).add("a", &sure, now, &dir);
+        NoArticle::load(&dir, now + 10).add("b", &sure, now + 10, &dir);
+        // Titos starts again.
+        let known = NoArticle::load(&dir, now + 20);
+        assert!(known.contains("a") && known.contains("b") && !known.contains("c"));
+        // Not forever.
+        let known = NoArticle::load(&dir, now + NO_ARTICLE_FOR + 5);
+        assert!(!known.contains("a") && known.contains("b"));
+        // Nor once the articles are found another way.
+        let text = fs::read_to_string(dir.join(NO_ARTICLE_FILE)).unwrap();
+        fs::write(dir.join(NO_ARTICLE_FILE), text.replace(&format!("\"version\":{}", ARTICLES_VERSION), "\"version\":0")).unwrap();
+        assert!(!NoArticle::load(&dir, now + 20).contains("a"));
+        // Not the site's own page, maybe: only for a few hours.
+        NoArticle::load(&dir, now).add("c", &Useless::NoArticle { sure: false }, now, &dir);
+        assert!(NoArticle::load(&dir, now + 60).contains("c") && !NoArticle::load(&dir, now + UNSURE_FOR).contains("c"));
+        assert!(authentic("https://vnexpress.net/a", "https://www.vnexpress.net/a.html"));
+        assert!(!authentic("http://vnexpress.net/a", "http://vnexpress.net/a"));
+        assert!(!authentic("http://vnexpress.net/a", "https://login.hotel.com/"));
+        assert!(!authentic("https://vnexpress.net/a", "https://login.hotel.com/"));
+        // Nonsense in a damaged file.
+        fs::write(dir.join(NO_ARTICLE_FILE), format!(r#"{{"version":{},"items":{{"x":{},"y":{}}}}}"#, ARTICLES_VERSION, i64::MIN, i64::MAX)).unwrap();
+        assert!(NoArticle::load(&dir, now).items.is_empty());
+        // The reasons that last, and those that don't.
+        assert!(too_large(1 << 20).is::<Useless>() && Error::from(sure).is::<Useless>());
+        assert!(!format_err!("The requested URL returned error: 503").is::<Useless>());
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

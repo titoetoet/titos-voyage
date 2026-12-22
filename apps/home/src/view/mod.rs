@@ -349,9 +349,11 @@ pub enum Event {
     /// A page rendered ahead, for the reader's cache (taken out by the reader).
     /// Titos: the reader's layout epoch it was rendered in, the page, its pixmap.
     StorePixmap(usize, usize, Arc<Mutex<Option<Pixmap>>>),
+    // Titos: the page after one, found away from the main thread, for the reader's Bilingual
+    // mode (the reader's layout, the page, the next one).
+    NextPage(usize, usize, usize),
     Update(UpdateMode),
     RefreshBookPreview(PathBuf, Option<PathBuf>),
-    Invalid(PathBuf),
     Notify(String),
     Page(CycleDir),
     ResultsPage(CycleDir),
@@ -689,6 +691,8 @@ pub enum EntryId {
     // Feeds (home screen).
     FeedToggleSaved(String),
     FeedToggleRead(String),
+    /// The Feed's menu: fetch the feeds without being asked, or not (`home.feeds-auto-refresh`).
+    FeedToggleAuto,
     // The article's web page, whole, in the reader.
     FeedFullPage(String),
     // The reader's More: the page shown, the other way (`Full page` / `Reader view`).

@@ -2,6 +2,7 @@
 //! Files go below `WIFI_TRANSFER_ROOT` (default: ./home); the server listens on port 8080
 //! of the PC. Scripted session, e.g.:
 //!   WIFI_TRANSFER_SCRIPT="wait 1; shot a.png; quit"
+//! `WIFI_TRANSFER_CLOSE_AFTER=30`: the server closes after 30 s unused (looked at each minute).
 
 use std::path::{Path, PathBuf};
 use ui::anyhow::Error;

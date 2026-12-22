@@ -2,13 +2,13 @@
 
 A file manager for the Kindle Oasis 3 in custom mode, on the ui crate (Titos' status bar,
 drawing kit, keyboard style), in Titos' Applications menu ("Files"). Installed in
-`/var/local/file-manager`, browses `/mnt/us`, and starts again in the folder it was last
+`/var/local/file-manager`, browses `/mnt/us` ("Kindle"), and starts again in the folder it was last
 closed in.
 
 ## Using it
 
 - **Header**: Home quits (back to Titos). Search filters the folder by name as you type.
-  The grid/list button switches views (covers in the grid). ⋮: New folder, Hidden files,
+  The grid/list button switches views (covers in the grid). ⋮: New folder, Hidden files, System folders,
   Sort by name/date/size, Open Trash, Empty Trash, Refresh screen (clears ghosting).
 - **Breadcrumb**: tap a folder of the path to go there (long paths start with "…").
 - **Tap a folder**: it opens. **Tap a file**: a sheet with its cover (EPUB, images) or
@@ -26,8 +26,10 @@ closed in.
   `titos.sh` starts the app through the hand-off, `crates/ui/src/handoff.rs`): `.epub`/`.html`
   in Titos' Reader, `.md` in Notes, `.mp3`/`.m4b` in Audiobooks, `.tsv` imported into
   Flashcards (asks first). Without Titos installed, Markdown and TSV still show as text.
-- **Trash**: `/mnt/us/.trash` (hidden). Outside `/mnt/us` (another file system) items are
-  deleted instead, after asking.
+- **Trash**: `/mnt/us/documents/.trash` (hidden), shared with Titos.
+- **System folders** (⋮, off by default): browse from `/` instead of `/mnt/us`. Nothing outside
+  `/mnt/us` can be moved, renamed or deleted, nor `jobman`, `custom`, `Applications`,
+  `emergency.sh`, `DISABLE_LAUNCHER` and the Voyage's `titos-voyage` in it: they can be opened and copied.
 
 ## Code
 

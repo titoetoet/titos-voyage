@@ -1,12 +1,20 @@
 # Phát hành Titos lên GitHub Releases, nơi các Kindle tìm bản cập nhật (docs/titos/UPDATE.md §3).
-# Làm đúng những gì máy phát triển làm: titos:release cho Oasis 3 / Paperwhite 12 (hard-float),
-# rồi MISE_ENV=koa2 titos:release cho Oasis 2 (soft-float, cùng build, cùng latest.json),
-# rồi titos:publish.
+# Cùng các bước với `mise run titos:release` (Oasis 3 / Paperwhite 12, rồi Oasis 2) và titos:publish
+# trên máy phát triển, chia thành ba job để khóa ký không bao giờ ở cạnh code bên thứ ba:
+#   build    test (titos:gate), build và đóng gói (titos:package). Chạy build script của mọi crate,
+#            zig, thư viện tải về: không có khóa, không có quyền ghi.
+#   publish  chỉ checkout, minisign và gh: ký các gói của job build, rồi đăng. Có khóa và quyền ghi
+#            release (mỗi thứ chỉ ở bước cần nó); không dùng cache, không chạy gì từ job build.
+#   pages    trang cài đặt với version mới.
 #
 # Chạy tay: Actions → Release → Run workflow, hoặc `gh workflow run release.yml -f notes="…"`.
-# Job dùng Environment `release`: đặt Required reviewers để mỗi lần phát hành phải bấm Approve,
-# và Deployment branches chỉ `main`. Secret TITOS_SIGN_KEY (nội dung khóa bí mật minisign,
-# ~/.config/titos/titos-update.key) nằm trong Environment đó, không ở mức repo.
+# Job publish dùng Environment `release`: đặt Required reviewers để mỗi lần phát hành phải bấm
+# Approve (sau khi build và test xong), và Deployment branches chỉ `main`. Secret TITOS_SIGN_KEY
+# (nội dung khóa bí mật minisign, ~/.config/titos/titos-update.key) nằm trong Environment đó,
+# không ở mức repo.
+#
+# Action ghim theo commit SHA (tag có thể bị dời), phiên bản ghi bên cạnh:
+#   gh api repos/actions/checkout/commits/v7.0.1 --jq .sha
 name: Release
 
 on:
@@ -30,70 +38,81 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  build:
     # Chỉ từ main: bản phát hành là code đã được duyệt và merge.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    environment: release
-    permissions:
-      contents: write # gh release create/upload/edit
-      actions: write # gh workflow run pages.yml
     timeout-minutes: 120
     env:
-      TITOS_RELEASE_NOTES: ${{ inputs.notes }}
-      # Cho mise tải công cụ github:… (cargo-zigbuild, patchelf) mà không bị giới hạn lượt gọi API.
-      GITHUB_TOKEN: ${{ github.token }}
-      GH_TOKEN: ${{ github.token }}
       MISE_YES: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Số build = số commit + 1574 (apps/home/dist.sh): cần cả lịch sử.
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Đúng là origin/main
+        # Chạy lại một lần cũ (Re-run) sẽ build commit cũ: số build thấp hơn.
+        run: sh deploy/release-guard.sh
 
       - name: Thư viện hệ thống (test, giả lập, đóng gói)
         run: |
           sudo apt-get update -q
           # FreeType/HarfBuzz: crate graphics trên máy chủ; SDL2: giả lập cho titos:smoke;
-          # zstd: dist.sh nén mẫu gạch nối; wget/jq/unzip: deploy/plato-download.sh;
+          # zstd: dist.sh nén mẫu gạch nối; unzip: deploy/plato-download.sh;
           # llvm: llvm-strip cho binary ARM (apps/home/dist.sh, deploy/app-dist.sh: STRIP).
           sudo apt-get install -y -q pkg-config libfreetype-dev libharfbuzz-dev libsdl2-dev \
-            zstd wget jq unzip llvm
+            zstd unzip llvm
           command -v llvm-strip
 
-      - name: Cài mise
+      - name: Cho phép user namespace (tools/test-titos-sh.sh)
+        # Test chạy titos.sh với /tmp, /mnt riêng (unshare -rm); AppArmor của Ubuntu 24.04 chặn
+        # việc đó với user thường.
         run: |
-          curl -fsSL https://mise.run | sh
+          try() { unshare -rm mount -t tmpfs none /mnt; }
+          try 2> /dev/null || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          try
+
+      - name: Cài mise
+        # Script cài của đúng bản này, có sẵn sha256 của từng gói mise trong nó. Đổi bản: sha256 ở
+        # gh api repos/jdx/mise/releases/tags/v… (asset install.sh).
+        env:
+          MISE_VERSION: v2026.12.14
+          INSTALL_SHA256: 9d812eea8ad0e8efa0a3ed87864c9c2de59a2da9881c6730b4b421e740caa88d
+        run: |
+          sh deploy/fetch.sh "https://github.com/jdx/mise/releases/download/$MISE_VERSION/install.sh" \
+            "$RUNNER_TEMP/mise-install.sh" "$INSTALL_SHA256"
+          sh "$RUNNER_TEMP/mise-install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.local/share/mise/installs
             ~/.cargo/registry
             ~/.cargo/git
             deploy/plato-*.zip
-          key: tools-${{ runner.os }}-${{ hashFiles('mise.toml', 'Cargo.lock') }}
-          restore-keys: tools-${{ runner.os }}-
+            thirdparty/softfloat-src/*.tar.xz
+          # Không restore-keys: chỉ nhận cache của đúng các phiên bản này. File tải về nào cũng được
+          # kiểm tra sha256 lại trước khi dùng (deploy/fetch.sh).
+          key: tools-${{ runner.os }}-${{ hashFiles('mise.toml', 'Cargo.lock', 'deploy/fetch.sh', 'deploy/plato-download.sh', 'deploy/build-softfloat-libs.sh') }}
 
       - name: Công cụ theo mise.toml
+        env:
+          # Cho mise tải công cụ github:… (cargo-zigbuild, patchelf) mà không bị giới hạn lượt gọi
+          # API. Chỉ đọc (permissions ở trên), và chỉ ở bước này.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           mise trust --all
           mise install
 
-      - name: Khóa ký minisign
-        env:
-          TITOS_SIGN_KEY_CONTENT: ${{ secrets.TITOS_SIGN_KEY }}
-        run: |
-          [ -n "$TITOS_SIGN_KEY_CONTENT" ] || { echo "Thiếu secret TITOS_SIGN_KEY trong Environment release." >&2; exit 1; }
-          # Đúng chỗ mise.toml trỏ tới (TITOS_SIGN_KEY = $HOME/.config/titos/titos-update.key).
-          mkdir -p "$HOME/.config/titos"
-          umask 077
-          printf '%s\n' "$TITOS_SIGN_KEY_CONTENT" > "$HOME/.config/titos/titos-update.key"
+      - name: Lint, test, smoke
+        run: mise run titos:gate
 
       - name: Oasis 3 / Paperwhite 12 (hard-float)
-        run: mise run titos:release
+        run: mise run titos:package
 
       - name: Oasis 2 (soft-float)
         if: inputs.oasis2
@@ -101,16 +120,73 @@ jobs:
           MISE_ENV: koa2
         run: |
           mise run koa2:libs
-          mise run titos:release
+          mise run titos:package
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: titos-unsigned
+          path: target/titos-release/
+          if-no-files-found: error
+          # Thời gian chờ Approve tối đa; quá thì chạy lại từ đầu.
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write # gh release create/upload/edit
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: titos-unsigned
+          path: target/titos-release
+
+      - name: minisign
+        # Cùng bản với mise.toml; không cài mise ở job này.
+        run: |
+          sh deploy/fetch.sh https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz \
+            "$RUNNER_TEMP/minisign.tar.gz" 9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzOf "$RUNNER_TEMP/minisign.tar.gz" minisign-linux/x86_64/minisign > "$RUNNER_TEMP/bin/minisign"
+          chmod +x "$RUNNER_TEMP/bin/minisign"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Ký
+        env:
+          TITOS_SIGN_KEY_CONTENT: ${{ secrets.TITOS_SIGN_KEY }}
+          TITOS_RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          [ -n "$TITOS_SIGN_KEY_CONTENT" ] || { echo "Thiếu secret TITOS_SIGN_KEY trong Environment release." >&2; exit 1; }
+          export TITOS_SIGN_KEY="$RUNNER_TEMP/titos-update.key"
+          trap 'rm -f "$TITOS_SIGN_KEY"' EXIT
+          (umask 077; printf '%s\n' "$TITOS_SIGN_KEY_CONTENT" > "$TITOS_SIGN_KEY")
+          unset TITOS_SIGN_KEY_CONTENT
+          sh deploy/titos-sign.sh
 
       - name: Đăng lên GitHub Releases
-        run: mise run titos:publish
+        # Từ chối nếu build không cao hơn bản đang có (deploy/titos-publish.sh).
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITOS_RELEASE_DEST: github:${{ github.repository }}
+        run: sh deploy/titos-publish.sh
 
+  pages:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write # gh workflow run pages.yml
+    timeout-minutes: 5
+    steps:
       - name: Trang cài đặt (GitHub Pages) với version mới
         # Release tạo bằng GITHUB_TOKEN không kích hoạt workflow khác, trừ workflow_dispatch.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run pages.yml --ref main || echo "Pages: chạy tay Actions → Pages."
-
-      - name: Xóa khóa
-        if: always()
-        run: rm -f "$HOME/.config/titos/titos-update.key"
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main || echo "Pages: chạy tay Actions → Pages."

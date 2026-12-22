@@ -230,3 +230,23 @@ là bản trên máy). Cập nhật và `titos:deploy` giải nén vào `/var/lo
 
 **Chưa có**: installer chưa tự tạo ảnh và thêm khối vào `emergency.sh` trên một Voyage mới — làm tay
 theo `store.sh create` / `store.sh mount`, rồi chép khối kia.
+
+
+## 10. Đồng bộ với bản Oasis (2026-12-22)
+
+`titoetoet/titos` đã bỏ Voyage (`25139b1`, 2026-12-21). Commit đó được merge vào đây với `-s ours` (không lấy
+gì), rồi mới merge phần còn lại của `main` (`6fd58ad`, đợt audit #22–#32). Nhờ vậy những lần `git merge` sau
+từ `titoetoet/titos` không gỡ code Voyage nữa; chỗ nào bên kia sửa lại đúng phần đã gỡ thì git báo xung đột.
+
+Sau mỗi lần merge, tìm những chỗ chia theo máy mà bên kia chỉ còn ba máy (`koa2 | koa3)`, `pw12`, `Model::`):
+git không báo gì ở đó. Lần này phải thêm cho Voyage:
+
+- `installer.sh`: "Open at startup" bật sẵn như Oasis (bên kia: máy lạ thì coi như Paperwhite, để tắt).
+- `installer.sh purge` (file `TITOS_UNINSTALL`): `/var/local/<app>` là symlink vào ảnh ext3, nên dọn nội dung
+  trong ảnh chứ không chỉ xoá link. Ảnh (`titos-voyage/`) và khối "titos-voyage store" thì còn lại, xoá tay.
+- `system/kv/emergency.sh`: khối store chỉ mở Titos khi khối "titos autostart" còn trong file, tức là khi "Open at
+  startup" bật (Settings → This Kindle, mới). **Bản trên máy phải chép lại bằng tay**; chưa chép thì công tắc
+  đó không tắt được Titos lúc khởi động.
+- File Manager: không cho xoá, đổi tên, chuyển `titos-voyage` (ảnh chứa Titos và ghi chú).
+- `titos-package.sh`: kiểm tra lệnh Cortex-A9 (`deploy/elf-cpu.py`) trên gói `oasis2`, chuyển từ
+  `titos-release.sh` sang.

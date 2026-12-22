@@ -13,7 +13,8 @@
 //! - `POST /api/mkdir?path=REL&name=NAME`: a new folder in `REL`.
 //! - `PUT /api/upload?dir=REL&name=NAME`: a file, its bytes as the body. Written to
 //!   `N.part` in [`store::PARTS_DIR`] (a short name, whatever `NAME` is), moved to `NAME`
-//!   (or `NAME (1)`…) in `REL` once complete, removed if it fails.
+//!   (or `NAME (1)`…) in `REL` once complete, removed if it fails. Refused
+//!   without `Content-Length` (411) or when there's no room for it (507).
 //!
 //! The Wi-Fi may be shared (a café): every request must name the Kindle itself in `Host`
 //! (its address, or localhost), which a DNS rebinding attack can't do, and every request
@@ -23,9 +24,15 @@
 //! Neither stops someone else on the same Wi-Fi who opens the page too. So the Kindle shows
 //! a PIN, new each time the server starts ([`Gate`]); the page asks for it once, and the
 //! server answers with a cookie holding a random token. Every `/api/` route but the PIN's
-//! own refuses requests without that cookie (403); wrong PINs lock the PIN out for a while
-//! after [`MAX_TRIES`] in a row, so that it can't be guessed.
+//! own refuses requests without that cookie (403); after [`MAX_TRIES`]
+//! wrong PINs in a row an address is locked out for a while, and so is everyone after
+//! [`MAX_TRIES_ALL`] from any address, so that it can't be guessed.
+//!
+//! A page left open in a browser asks for the state forever: that alone neither keeps the
+//! Kindle awake nor the server open. Only use does ([`Activity`]): a file on its way, a change
+//! made on the page, a tap on the Kindle. After [`CLOSE_AFTER`] without any, the server closes.
 
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
@@ -45,14 +52,28 @@ pub const PORT: u16 = 8080;
 const PAGE: &str = include_str!("page.html");
 /// How often the screen follows a file that arrives.
 const PROGRESS_EVERY: Duration = Duration::from_millis(1500);
-/// How often the Kindle is kept awake while the page is open or a file arrives.
+/// How often the Kindle is kept awake while it's in use ([`Activity`]).
 const KEEP_AWAKE_EVERY: Duration = Duration::from_secs(30);
+/// How long after the last use an open page still keeps the Kindle awake.
+const AWAKE_FOR: Duration = Duration::from_secs(5 * 60);
+/// How long after the last use the server closes.
+pub const CLOSE_AFTER: Duration = Duration::from_secs(15 * 60);
+/// The answer to a file that comes while the server closes.
+const CLOSED: &str = "Wi-Fi Transfer has just closed on the Kindle.";
+/// Left free on the Kindle: the books' index and reading states, notes, the Amazon UI's own
+/// files are written there too.
+const KEEP_FREE: u64 = 16 << 20;
 const CHUNK: usize = 64 * 1024;
 /// Digits in the PIN.
 const PIN_DIGITS: usize = 6;
-/// Wrong PINs in a row before the PIN is locked out for [`LOCKOUT`].
+/// Wrong PINs in a row before an address is locked out for [`LOCKOUT`].
 const MAX_TRIES: u32 = 5;
-const LOCKOUT: Duration = Duration::from_secs(30);
+/// Wrong PINs from all addresses together in any [`LOCKOUT`]: past that, everyone waits.
+/// So at most 10 guesses a minute for a million PINs, however many addresses they come from (as
+/// when any 5 wrong PINs locked everyone out for 30 s). Twice [`MAX_TRIES`], and an address gets
+/// no more than that in a [`LOCKOUT`]: one device can't lock out the others.
+const MAX_TRIES_ALL: usize = 2 * MAX_TRIES as usize;
+const LOCKOUT: Duration = Duration::from_secs(60);
 /// The cookie that holds [`Gate::token`].
 const COOKIE: &str = "wifi_transfer";
 
@@ -83,6 +104,28 @@ impl Transfer {
     }
 }
 
+/// When Wi-Fi Transfer was last used: what keeps the Kindle awake and the server open.
+#[derive(Debug, Clone, Copy)]
+struct Activity {
+    last: Instant,
+    /// Files on their way, in or out.
+    busy: u32,
+}
+
+impl Activity {
+    fn since(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.last)
+    }
+
+    fn keeps_awake(&self, now: Instant) -> bool {
+        self.busy > 0 || self.since(now) < AWAKE_FOR
+    }
+
+    fn unused_for(&self, limit: Duration, now: Instant) -> bool {
+        self.busy == 0 && self.since(now) >= limit
+    }
+}
+
 pub struct Shared {
     pub destination: String,
     /// This session's files, oldest first.
@@ -90,6 +133,9 @@ pub struct Shared {
     /// When the page last asked for the state.
     pub page_seen: Option<Instant>,
     keep_awake: Option<Instant>,
+    activity: Activity,
+    /// The server is closing: no new transfer starts.
+    closed: bool,
 }
 
 pub struct Server {
@@ -119,9 +165,10 @@ struct Gate {
     pin: String,
     /// 128 random bits, in hex: what the cookie holds.
     token: String,
-    /// Wrong PINs in a row, and since when the PIN is locked out.
-    wrong: u32,
-    locked: Option<Instant>,
+    /// Each address's wrong PINs in a row and when the last came, forgotten after [`LOCKOUT`].
+    wrong: HashMap<IpAddr, (u32, Instant)>,
+    /// When the wrong PINs of the last [`LOCKOUT`] came, from everyone, oldest first.
+    all: VecDeque<Instant>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -140,28 +187,28 @@ impl Gate {
     }
 
     fn with(pin: String, token: String) -> Gate {
-        Gate { pin, token, wrong: 0, locked: None }
+        Gate { pin, token, wrong: HashMap::new(), all: VecDeque::new() }
     }
 
-    /// Checks a PIN typed on the page (spaces ignored) at `now`.
-    fn try_pin(&mut self, typed: &str, now: Instant) -> Result<(), PinError> {
-        if let Some(since) = self.locked {
-            let left = LOCKOUT.saturating_sub(now.saturating_duration_since(since));
-            if !left.is_zero() {
-                return Err(PinError::Locked(left.as_secs().max(1)));
-            }
-            self.locked = None;
+    /// Checks a PIN typed on the page (spaces ignored) by `client` at `now`.
+    fn try_pin(&mut self, client: IpAddr, typed: &str, now: Instant) -> Result<(), PinError> {
+        let left = |since: Instant| LOCKOUT.saturating_sub(now.saturating_duration_since(since));
+        // Never many: only wrong PINs add one, and those are counted in `all`.
+        self.wrong.retain(|_, (_, last)| !left(*last).is_zero());
+        self.all.retain(|&at| !left(at).is_zero());
+        let own = self.wrong.get(&client).filter(|(n, _)| *n >= MAX_TRIES).map(|(_, last)| left(*last));
+        let all = self.all.front().filter(|_| self.all.len() >= MAX_TRIES_ALL).map(|&first| left(first));
+        if let Some(left) = own.max(all) {
+            return Err(PinError::Locked(left.as_secs().max(1)));
         }
         let typed: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
         if same(&typed, &self.pin) {
-            self.wrong = 0;
+            self.wrong.remove(&client);
             Ok(())
         } else {
-            self.wrong += 1;
-            if self.wrong >= MAX_TRIES {
-                self.wrong = 0;
-                self.locked = Some(now);
-            }
+            let tries = self.wrong.entry(client).or_insert((0, now));
+            *tries = (tries.0 + 1, now);
+            self.all.push_back(now);
             Err(PinError::Wrong)
         }
     }
@@ -212,9 +259,28 @@ impl Ctx {
         }
     }
 
-    /// Keeps powerd's screen saver away while someone uses the page.
+    /// Someone uses the page: a file sent, a folder chosen. Not the state it asks for by itself.
+    fn touch(&self) {
+        self.shared.lock().unwrap().activity.last = Instant::now();
+    }
+
+    /// A file starts its way, in or out, until the returned guard is dropped. `None` when the
+    /// server is closing.
+    fn begin(&self) -> Option<Busy<'_>> {
+        let mut shared = self.shared.lock().unwrap();
+        if shared.closed {
+            return None;
+        }
+        shared.activity.busy += 1;
+        Some(Busy(self))
+    }
+
+    /// Keeps powerd's screen saver away, but only while Wi-Fi Transfer is in use.
     fn keep_awake(&self) {
         let mut shared = self.shared.lock().unwrap();
+        if !shared.activity.keeps_awake(Instant::now()) {
+            return;
+        }
         if shared.keep_awake.is_none_or(|t| t.elapsed() >= KEEP_AWAKE_EVERY) {
             shared.keep_awake = Some(Instant::now());
             ui::kindle::reset_screensaver_timer();
@@ -226,6 +292,30 @@ impl Ctx {
         if let Some(t) = shared.transfers.iter_mut().find(|t| t.id == id) {
             f(t);
         }
+    }
+}
+
+/// A file on its way ([`Ctx::begin`]).
+struct Busy<'a>(&'a Ctx);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let mut shared = self.0.shared.lock().unwrap_or_else(|e| e.into_inner());
+        shared.activity.busy = shared.activity.busy.saturating_sub(1);
+        shared.activity.last = Instant::now();
+    }
+}
+
+/// A file being sent, which keeps the Kindle awake as it goes.
+struct Sending<'a> {
+    file: File,
+    ctx: &'a Ctx,
+}
+
+impl Read for Sending<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.ctx.keep_awake();
+        self.file.read(buf)
     }
 }
 
@@ -243,6 +333,8 @@ impl Server {
             transfers: Vec::new(),
             page_seen: None,
             keep_awake: None,
+            activity: Activity { last: Instant::now(), busy: 0 },
+            closed: false,
         }));
         let gate = Gate::new();
         let pin = gate.pin.clone();
@@ -263,12 +355,32 @@ impl Server {
         Ok(Server { stop, shared, pin })
     }
 
+    /// The Kindle itself is used (a tap, a wake-up).
+    pub fn touch(&self) {
+        self.shared.lock().unwrap().activity.last = Instant::now();
+    }
+
+    /// Closes the server if it wasn't used for `limit`. Returns whether it did.
+    pub fn close_if_unused(&self, limit: Duration) -> bool {
+        {
+            // Decided under the lock that `Ctx::begin` takes: no file starts in between.
+            let mut shared = self.shared.lock().unwrap();
+            if shared.closed || !shared.activity.unused_for(limit, Instant::now()) {
+                return false;
+            }
+            shared.closed = true;
+        }
+        self.stop();
+        true
+    }
+
     /// Stops listening and removes the files left half received.
     pub fn stop(&self) {
         // The listener sees it with the next connection: this one.
         self.stop.store(true, Ordering::SeqCst);
         TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_secs(1)).ok();
-        let shared = self.shared.lock().unwrap();
+        let mut shared = self.shared.lock().unwrap();
+        shared.closed = true;
         for part in shared.transfers.iter().filter_map(|t| t.part.as_ref()) {
             fs::remove_file(part).ok();
         }
@@ -321,7 +433,16 @@ fn error(request: Request, status: u16, message: &str) {
     respond_json(request, status, json!({ "error": message }));
 }
 
+/// The room for one more file: what's `free`, less [`KEEP_FREE`] and what the files on their
+/// way still have to write.
+fn room(free: u64, transfers: &[Transfer]) -> u64 {
+    let coming: u64 = transfers.iter().filter(|t| t.state == State::Receiving)
+        .map(|t| t.size.unwrap_or(0).saturating_sub(t.received)).sum();
+    free.saturating_sub(KEEP_FREE).saturating_sub(coming)
+}
+
 fn state_json(ctx: &Ctx) -> Value {
+    let free = ctx.store.free();
     let shared = ctx.shared.lock().unwrap();
     let files: Vec<Value> = shared.transfers.iter().map(|t| json!({
         "name": t.name,
@@ -336,7 +457,8 @@ fn state_json(ctx: &Ctx) -> Value {
         "error": match &t.state { State::Failed(e) => Some(e.as_str()), _ => None },
     })).collect();
     let backups: Vec<Value> = ctx.store.backups().into_iter().map(|(name, size)| json!({ "name": name, "size": size })).collect();
-    json!({ "destination": shared.destination, "files": files, "backups": backups })
+    json!({ "destination": shared.destination, "files": files, "backups": backups,
+            "room": free.map(|f| room(f, &shared.transfers)) })
 }
 
 /// `host[:port]` (`[v6]:port` too) split, the port `None` when missing or not a number.
@@ -407,7 +529,7 @@ fn handle(ctx: &Ctx, request: Request) {
     let refused = refusal(request.method(), request.header("Host"),
                           request.header("Origin"), request.header("Referer"), device);
     if let Some(message) = refused {
-        eprintln!("Refused {} {}: {}", request.method(), request.url(), message);
+        eprintln!("Refused {} {}: {}", request.method(), request.raw_path(), message);
         return error(request, 403, message);
     }
     let (path, params) = split_url(request.url());
@@ -415,7 +537,7 @@ fn handle(ctx: &Ctx, request: Request) {
         return pin(ctx, request, &params);
     }
     if path.starts_with("/api/") && !ctx.gate.lock().unwrap().admits(request.header("Cookie")) {
-        eprintln!("Refused {} {}: no PIN.", request.method(), request.url());
+        eprintln!("Refused {} {}: no PIN.", request.method(), request.raw_path());
         return respond_json(request, 403, json!({ "error": "Type the PIN shown on the Kindle.", "pin": true }));
     }
     match (request.method(), path.as_str()) {
@@ -446,6 +568,7 @@ fn handle(ctx: &Ctx, request: Request) {
             let rel = store::normalize(param(&params, "path"));
             match rel.filter(|r| ctx.store.dir(r).is_some()) {
                 Some(rel) => {
+                    ctx.touch();
                     ctx.store.save_destination(&ctx.prefs, &rel);
                     ctx.shared.lock().unwrap().destination = rel;
                     ctx.wake();
@@ -458,6 +581,7 @@ fn handle(ctx: &Ctx, request: Request) {
             let Some(rel) = store::normalize(param(&params, "path")) else {
                 return error(request, 404, "No such folder.");
             };
+            ctx.touch();
             match ctx.store.mkdir(&rel, param(&params, "name")) {
                 Ok(path) => respond_json(request, 200, json!({ "path": path })),
                 Err(e) => error(request, 400, &e.to_string()),
@@ -506,6 +630,7 @@ fn set_ai_key(ctx: &Ctx, mut request: Request) {
     if key.is_empty() || key.len() > 1024 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return error(request, 400, "That doesn't look like an API key.");
     }
+    ctx.touch();
     let mut config = ui::ai::Config::load(&ctx.titos_dir);
     let mut conf = config.get(provider.id);
     conf.api_key = key.to_string();
@@ -515,7 +640,7 @@ fn set_ai_key(ctx: &Ctx, mut request: Request) {
         Ok(()) => {
             println!("Saved an API key for {}.", provider.name);
             if let Ok(hub) = ctx.hub.lock() {
-                hub.send(Event::Notify(format!("API key saved: Explain asks {}.", provider.name))).ok();
+                hub.send(Event::Notify(format!("Key for {} saved. It came unencrypted over this Wi-Fi", provider.name))).ok();
             }
             respond_json(request, 200, ai_json(ctx));
         },
@@ -528,12 +653,15 @@ fn download_backup(ctx: &Ctx, request: Request, name: &str) {
     let Some(path) = ctx.store.backup(name) else {
         return error(request, 404, "No such backup.");
     };
-    let mut file = match File::open(&path) {
+    let Some(_busy) = ctx.begin() else {
+        return error(request, 503, CLOSED);
+    };
+    let file = match File::open(&path) {
         Ok(file) => file,
         Err(e) => return error(request, 500, &e.to_string()),
     };
     let len = file.metadata().map_or(0, |m| m.len());
-    ctx.keep_awake();
+    let mut file = Sending { file, ctx };
     // The name is only digits and ASCII (`is_backup`): nothing to escape.
     let disposition = format!("attachment; filename=\"{}\"", name);
     let headers = [("Content-Type", "application/gzip"), ("Cache-Control", "no-store"),
@@ -550,17 +678,18 @@ fn pin(ctx: &Ctx, request: Request, params: &[(String, String)]) {
         return error(request, 405, "Use POST.");
     }
     let mut gate = ctx.gate.lock().unwrap();
-    match gate.try_pin(param(params, "pin"), Instant::now()) {
+    match gate.try_pin(request.client(), param(params, "pin"), Instant::now()) {
         Ok(()) => {
             let set = format!("{}={}; Path=/; HttpOnly; SameSite=Strict", COOKIE, gate.token);
             drop(gate);
+            ctx.touch();
             let headers = [("Content-Type", "application/json; charset=utf-8"), ("Cache-Control", "no-store"),
                            ("Set-Cookie", set.as_str())];
             request.respond(200, &headers, b"{}").ok();
         },
         Err(PinError::Wrong) => {
             drop(gate);
-            eprintln!("Wrong PIN from {}.", request.url());
+            eprintln!("Wrong PIN from {}.", request.client());
             respond_json(request, 403, json!({ "error": "Wrong PIN.", "pin": true }));
         },
         Err(PinError::Locked(s)) => {
@@ -581,19 +710,36 @@ fn upload(ctx: &Ctx, mut request: Request, params: &[(String, String)]) {
         Ok(parts) => parts,
         Err(e) => return error(request, 500, e),
     };
+    // Without it, an empty file would be saved and called done.
+    let Some(size) = request.body_length() else {
+        return error(request, 411, "The file's size is missing (Content-Length).");
+    };
+    let Some(_busy) = ctx.begin() else {
+        return error(request, 503, CLOSED);
+    };
     let id = ctx.next_id.fetch_add(1, Ordering::Relaxed);
-    let size = request.body_length();
     let part = PartFile(parts.join(format!("{}.part", id)));
     let part_path = part.0.clone();
-    ctx.shared.lock().unwrap().transfers.push(Transfer {
-        id,
-        name: name.clone(),
-        dir: rel.clone(),
-        size,
-        received: 0,
-        state: State::Receiving,
-        part: Some(part_path.clone()),
-    });
+    let free = ctx.store.free();
+    {
+        // Looked at and taken under one lock: two files sent at once don't share the same room.
+        let mut shared = ctx.shared.lock().unwrap();
+        let room = free.map(|f| room(f, &shared.transfers));
+        if let Some(room) = room.filter(|&room| size > room) {
+            drop(shared);
+            eprintln!("Refused {} ({} bytes): room for {}.", name, size, room);
+            return respond_json(request, 507, json!({ "error": "Not enough space on the Kindle.", "room": room }));
+        }
+        shared.transfers.push(Transfer {
+            id,
+            name: name.clone(),
+            dir: rel.clone(),
+            size: Some(size),
+            received: 0,
+            state: State::Receiving,
+            part: Some(part_path.clone()),
+        });
+    }
     ctx.wake();
 
     let result = request.body().and_then(|mut body| receive(ctx, id, &mut body, &part.0, size)).and_then(|_| {
@@ -613,7 +759,8 @@ fn upload(ctx: &Ctx, mut request: Request, params: &[(String, String)]) {
                 t.part = None;
             });
             ctx.wake();
-            respond_json(request, 200, json!({ "name": saved, "dir": rel }));
+            let room = ctx.store.free().map(|f| room(f, &ctx.shared.lock().unwrap().transfers));
+            respond_json(request, 200, json!({ "name": saved, "dir": rel, "room": room }));
         },
         Err(e) => {
             eprintln!("Can't receive {}: {}.", name, e);
@@ -639,7 +786,7 @@ impl Drop for PartFile {
 }
 
 /// Copies the body to `part`, following the progress.
-fn receive(ctx: &Ctx, id: u64, body: &mut dyn Read, part: &Path, size: Option<u64>) -> io::Result<()> {
+fn receive(ctx: &Ctx, id: u64, body: &mut dyn Read, part: &Path, size: u64) -> io::Result<()> {
     let mut file = File::create(part)?;
     let mut buf = vec![0u8; CHUNK];
     let mut received = 0u64;
@@ -664,7 +811,7 @@ fn receive(ctx: &Ctx, id: u64, body: &mut dyn Read, part: &Path, size: Option<u6
             ctx.wake();
         }
     }
-    if size.is_some_and(|s| received < s) {
+    if received < size {
         return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the transfer was interrupted"));
     }
     file.sync_all()?;
@@ -746,22 +893,199 @@ mod tests {
         assert_eq!(spaced_pin("042917"), "042 917");
 
         let t0 = Instant::now();
+        let ip = |n: u32| IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n));
+        let one = ip(1);
         let mut gate = Gate::with("042917".into(), "t0k3n".into());
-        assert_eq!(gate.try_pin("042917", t0), Ok(()));
-        assert_eq!(gate.try_pin(" 042 917 ", t0), Ok(()));
-        assert_eq!(gate.try_pin("42917", t0), Err(PinError::Wrong));
-        assert_eq!(gate.try_pin("", t0), Err(PinError::Wrong));
-        assert_eq!(gate.try_pin("0429170", t0), Err(PinError::Wrong));
+        assert_eq!(gate.try_pin(one, "042917", t0), Ok(()));
+        assert_eq!(gate.try_pin(one, " 042 917 ", t0), Ok(()));
+        assert_eq!(gate.try_pin(one, "42917", t0), Err(PinError::Wrong));
+        assert_eq!(gate.try_pin(one, "", t0), Err(PinError::Wrong));
+        assert_eq!(gate.try_pin(one, "0429170", t0), Err(PinError::Wrong));
         // A right PIN starts the count again.
-        assert_eq!(gate.try_pin("042917", t0), Ok(()));
+        assert_eq!(gate.try_pin(one, "042917", t0), Ok(()));
         for _ in 0..MAX_TRIES - 1 {
-            assert_eq!(gate.try_pin("000000", t0), Err(PinError::Wrong));
+            assert_eq!(gate.try_pin(one, "000000", t0), Err(PinError::Wrong));
         }
         // The last wrong one locks it out, the right PIN too, until LOCKOUT has passed.
-        assert_eq!(gate.try_pin("000000", t0), Err(PinError::Wrong));
-        assert_eq!(gate.try_pin("042917", t0), Err(PinError::Locked(LOCKOUT.as_secs())));
-        assert_eq!(gate.try_pin("042917", t0 + LOCKOUT - Duration::from_millis(1)), Err(PinError::Locked(1)));
-        assert_eq!(gate.try_pin("042917", t0 + LOCKOUT), Ok(()));
+        assert_eq!(gate.try_pin(one, "000000", t0), Err(PinError::Wrong));
+        assert_eq!(gate.try_pin(one, "042917", t0), Err(PinError::Locked(LOCKOUT.as_secs())));
+        assert_eq!(gate.try_pin(one, "042917", t0 + LOCKOUT - Duration::from_millis(1)), Err(PinError::Locked(1)));
+        assert_eq!(gate.try_pin(one, "042917", t0 + LOCKOUT), Ok(()));
+    }
+
+    #[test]
+    fn pin_lockouts() {
+        let ip = |n: u32| IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n));
+        let t0 = Instant::now();
+        let mut gate = Gate::with("042917".into(), "t0k3n".into());
+        // One device locked out, trying on: the others still get in.
+        for _ in 0..MAX_TRIES {
+            assert_eq!(gate.try_pin(ip(1), "000000", t0), Err(PinError::Wrong));
+        }
+        for _ in 0..1000 {
+            assert!(matches!(gate.try_pin(ip(1), "000000", t0), Err(PinError::Locked(_))));
+        }
+        assert_eq!(gate.try_pin(ip(2), "000000", t0), Err(PinError::Wrong));
+        assert_eq!(gate.try_pin(ip(2), "042917", t0), Ok(()));
+        assert!(matches!(gate.try_pin(ip(1), "042917", t0), Err(PinError::Locked(_))));
+        // Many addresses: everyone waits once there were MAX_TRIES_ALL wrong PINs.
+        let mut wrong = 0;
+        for n in 10..1000 {
+            if gate.try_pin(ip(n), "000000", t0) == Err(PinError::Wrong) {
+                wrong += 1;
+            }
+        }
+        assert_eq!(wrong, MAX_TRIES_ALL - MAX_TRIES as usize - 1);
+        assert!(gate.wrong.len() <= MAX_TRIES_ALL);
+        assert!(matches!(gate.try_pin(ip(2), "042917", t0), Err(PinError::Locked(_))));
+        assert_eq!(gate.try_pin(ip(2), "042917", t0 + LOCKOUT), Ok(()));
+        assert!(gate.wrong.is_empty() && gate.all.is_empty());
+    }
+
+    /// Two hours of guessing as fast as allowed, one try a second from each address.
+    #[test]
+    fn pin_guess_rate() {
+        let ip = |n: u32| IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n));
+        let t0 = Instant::now();
+        let guess = |addresses: u32| {
+            let mut gate = Gate::with("042917".into(), "t0k3n".into());
+            let mut wrong: Vec<u64> = Vec::new();
+            for s in 0..7200 {
+                let now = t0 + Duration::from_secs(s);
+                for n in 0..addresses {
+                    // A new address each time when there are many.
+                    let from = if addresses == 1 { ip(1) } else { ip(10 + s as u32 * addresses + n) };
+                    if gate.try_pin(from, "000000", now) == Err(PinError::Wrong) {
+                        wrong.push(s);
+                    }
+                }
+                // One device alone never locks out another.
+                if addresses == 1 {
+                    assert_eq!(gate.try_pin(ip(2), "042917", now), Ok(()));
+                }
+            }
+            // The most in any minute.
+            wrong.iter().map(|&s| wrong.iter().filter(|&&t| t >= s && t < s + 60).count()).max().unwrap()
+        };
+        assert_eq!(guess(1), MAX_TRIES as usize);
+        assert_eq!(guess(20), 10);
+    }
+
+    /// A server's context on a folder of its own, for requests sent through `http::serve`.
+    fn test_server(name: &str) -> (Arc<Ctx>, std::net::SocketAddr, PathBuf) {
+        let root = std::env::temp_dir().join(format!("wifi-transfer-server-{}-{}", name, std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        fs::create_dir_all(root.join("documents")).unwrap();
+        let store = Store::new(&root);
+        let ctx = Arc::new(Ctx {
+            parts: store.parts_dir().map_err(|e| e.to_string()),
+            store,
+            prefs: root.join("prefs"),
+            shared: Arc::new(Mutex::new(Shared {
+                destination: "documents".into(), transfers: Vec::new(), page_seen: None, keep_awake: Some(Instant::now()),
+                activity: Activity { last: Instant::now(), busy: 0 }, closed: false,
+            })),
+            network: Arc::new(Mutex::new(Network::Offline)),
+            hub: Mutex::new(std::sync::mpsc::channel().0),
+            gate: Mutex::new(Gate::with("042917".into(), "t0k3n".into())),
+            next_id: AtomicU64::new(1),
+            naming: Mutex::new(()),
+            titos_dir: root.clone(),
+        });
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let served = ctx.clone();
+        thread::spawn(move || http::serve(listener, Arc::new(AtomicBool::new(false)), Arc::new(move |r| handle(&served, r))));
+        (ctx, address, root)
+    }
+
+    /// Sends an upload with these extra header lines, returns the whole answer.
+    fn put(address: std::net::SocketAddr, name: &str, headers: &str, body: &str) -> String {
+        let mut stream = TcpStream::connect(address).unwrap();
+        write!(stream, "PUT /api/upload?dir=documents&name={} HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://localhost:8080\r\n\
+                        Cookie: wifi_transfer=t0k3n\r\n{}\r\n{}", name, headers, body).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).ok();
+        answer
+    }
+
+    #[test]
+    fn uploads() {
+        let (ctx, address, root) = test_server("uploads");
+        let saved = |name: &str| fs::read_to_string(root.join("documents").join(name)).ok();
+        assert!(put(address, "a.txt", "Content-Length: 5\r\n", "hello").starts_with("HTTP/1.1 200"));
+        assert_eq!(saved("a.txt").as_deref(), Some("hello"));
+        // An empty file is one that says so.
+        assert!(put(address, "empty.txt", "Content-Length: 0\r\n", "").starts_with("HTTP/1.1 200"));
+        assert_eq!(saved("empty.txt").as_deref(), Some(""));
+        // No length: refused, no 0-byte file.
+        assert!(put(address, "b.txt", "", "").starts_with("HTTP/1.1 411"));
+        assert!(put(address, "b.txt", "Transfer-Encoding: chunked\r\n", "").starts_with("HTTP/1.1 411"));
+        assert_eq!(saved("b.txt"), None);
+        // Bigger than the disk.
+        let huge = put(address, "c.txt", &format!("Content-Length: {}\r\n", u64::MAX / 2), "");
+        assert!(huge.starts_with("HTTP/1.1 507") && huge.contains("Not enough space"), "{}", huge);
+        assert_eq!(saved("c.txt"), None);
+        assert_eq!(ctx.shared.lock().unwrap().transfers.len(), 2);
+        assert_eq!(fs::read_dir(root.join(store::PARTS_DIR)).unwrap().count(), 0);
+        // Closing: nothing new starts.
+        ctx.shared.lock().unwrap().closed = true;
+        assert!(put(address, "d.txt", "Content-Length: 1\r\n", "x").starts_with("HTTP/1.1 503"));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn asking_for_the_state_is_not_use() {
+        let (ctx, address, root) = test_server("state");
+        let old = Instant::now() - Duration::from_millis(50);
+        ctx.shared.lock().unwrap().activity.last = old;
+        let mut stream = TcpStream::connect(address).unwrap();
+        write!(stream, "GET /api/state HTTP/1.1\r\nHost: localhost:8080\r\nCookie: wifi_transfer=t0k3n\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("\"room\":"), "{}", answer);
+        assert_eq!(ctx.shared.lock().unwrap().activity.last, old);
+        put(address, "a.txt", "Content-Length: 1\r\n", "x");
+        // The answer arrives before the server's thread is done with the upload.
+        let used = || {
+            let activity = ctx.shared.lock().unwrap().activity;
+            activity.last > old && activity.busy == 0
+        };
+        let start = Instant::now();
+        while !used() && start.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(used());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn free_room() {
+        let transfer = |size, received, state| Transfer {
+            id: 1, name: String::new(), dir: String::new(), size: Some(size), received, state, part: None,
+        };
+        assert_eq!(room(KEEP_FREE + 100, &[]), 100);
+        assert_eq!(room(KEEP_FREE - 1, &[]), 0);
+        // What the files on their way have yet to write; not those that ended.
+        let transfers = [transfer(50, 20, State::Receiving), transfer(70, 70, State::Done), transfer(60, 10, State::Failed(String::new()))];
+        assert_eq!(room(KEEP_FREE + 100, &transfers), 70);
+        assert_eq!(room(KEEP_FREE + 20, &transfers), 0);
+    }
+
+    #[test]
+    fn activity() {
+        let t0 = Instant::now();
+        let used = Activity { last: t0, busy: 0 };
+        assert!(used.keeps_awake(t0));
+        assert!(used.keeps_awake(t0 + AWAKE_FOR - Duration::from_secs(1)));
+        // A page that only asks for the state doesn't move `last`: the Kindle may sleep.
+        assert!(!used.keeps_awake(t0 + AWAKE_FOR));
+        assert!(!used.unused_for(CLOSE_AFTER, t0 + CLOSE_AFTER - Duration::from_secs(1)));
+        assert!(used.unused_for(CLOSE_AFTER, t0 + CLOSE_AFTER));
+        // A file on its way, however long it takes.
+        let busy = Activity { last: t0, busy: 1 };
+        assert!(busy.keeps_awake(t0 + CLOSE_AFTER * 4));
+        assert!(!busy.unused_for(CLOSE_AFTER, t0 + CLOSE_AFTER * 4));
     }
 
     #[test]

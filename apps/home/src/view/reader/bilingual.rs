@@ -1,7 +1,7 @@
 //! Bilingual mode (as in Boox NeoReader's): in landscape, the book is laid out in the left half
 //! of the screen and the right half shows the Vietnamese translation of the same page, paragraph
 //! by paragraph (`crate::translate`). Page turns move both: the translation of the next page is
-//! asked as soon as a page is shown.
+//! asked as soon as a page is shown and the next one is found (on the prefetch thread).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

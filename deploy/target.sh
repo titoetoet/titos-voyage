@@ -10,6 +10,21 @@
 # KINDLE_TARGET=armv7-unknown-linux-gnueabi, one build for both, the FPU still used through
 # .cargo/config.toml ("softfp", Cortex-A9 baseline), FreeType and HarfBuzz built by
 # deploy/build-softfloat-libs.sh (libs-softfloat/).
+# The scripts that source this take the binaries from $ROOT/target, where cargo puts them unless
+# told otherwise: with CARGO_TARGET_DIR set the build goes elsewhere and what is copied from
+# $ROOT/target is an old binary; a target that is a link is shared with another checkout, whose
+# build it may hold. Either would end up in a dist/, on the Kindle or in a release.
+# A cargo config can send the build elsewhere too ([build] target-dir): every cargo call of these
+# scripts says --target-dir "$ROOT/target", which wins over all of them.
+if [ -n "${CARGO_TARGET_DIR:-}${CARGO_BUILD_TARGET_DIR:-}" ]; then
+	echo "CARGO_TARGET_DIR is set (${CARGO_TARGET_DIR:-$CARGO_BUILD_TARGET_DIR}): the binaries are taken from $ROOT/target, which that build wouldn't touch. Unset it." >&2
+	exit 1
+fi
+if [ -L "$ROOT/target" ]; then
+	echo "$ROOT/target is a link (to $(readlink "$ROOT/target")): it may hold another checkout's build. Remove the link: this checkout needs a target/ of its own." >&2
+	exit 1
+fi
+
 KINDLE_GLIBC=${KINDLE_GLIBC:-2.19}
 KINDLE_TARGET=${KINDLE_TARGET:-arm-unknown-linux-gnueabihf}
 case $KINDLE_TARGET in

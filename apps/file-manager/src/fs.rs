@@ -287,6 +287,31 @@ pub fn date(time: Option<SystemTime>) -> String {
         .unwrap_or_else(|| "—".to_string())
 }
 
+// ------------------------------------------------------------------ Protected files
+
+/// In the home (`/mnt/us`), what the Kindle needs to start Titos and to be reached: the
+/// jailbreak's SSH, the scripts run at boot, the Amazon UI's launchers; on the Voyage, the ext3
+/// image Titos, the apps and the notes are in (`titos-voyage`, system/kv/store.sh).
+const PROTECTED: [&str; 6] = ["jobman", "custom", "Applications", "emergency.sh", "DISABLE_LAUNCHER", "titos-voyage"];
+
+/// Whether `path` can't be moved, renamed or deleted here: everything outside `home` (the
+/// system, the apps and their data in `/var/local`), `home` itself, and [`PROTECTED`] with
+/// what's in them. Where the entry really is decides: links and `..` on the way are followed,
+/// but not a link that `path` itself is (moving or deleting it leaves its target alone).
+/// Protected too when that can't be told.
+pub fn is_protected(path: &Path, home: &Path) -> bool {
+    // No name (`/`, `a/..`).
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return true };
+    let (Ok(parent), Ok(home)) = (parent.canonicalize(), home.canonicalize()) else { return true };
+    let real = parent.join(name);
+    let Ok(inside) = real.strip_prefix(&home) else { return true };
+    match inside.components().next() {
+        // `/mnt/us` is FAT: `Emergency.sh` is `emergency.sh`.
+        Some(first) => PROTECTED.iter().any(|p| first.as_os_str().eq_ignore_ascii_case(p)),
+        None => true,
+    }
+}
+
 // ------------------------------------------------------------------ Operations
 
 /// A name that's free in `dir`: `name`, else "name (2).ext", "name (3).ext"…
@@ -413,6 +438,36 @@ pub fn trash(src: &Path, trash_dir: &Path) -> io::Result<PathBuf> {
     Ok(dest)
 }
 
+/// What Titos keeps in the trash, a library of its own (`apps/home/src/library.rs`): the
+/// books' metadata, reading states and covers.
+const TITOS_TRASH: [&str; 4] = [".metadata.json", ".fat32-epoch", ".reading-states", ".thumbnail-previews"];
+
+/// What the user put in the trash, dot names too: all but Titos' own files.
+fn trashed(trash_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(trash_dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !TITOS_TRASH.iter().any(|n| entry.file_name() == *n) {
+            paths.push(entry.path());
+        }
+    }
+    Ok(paths)
+}
+
+/// Whether there's something to empty.
+pub fn has_trash(trash_dir: &Path) -> bool {
+    trashed(trash_dir).is_ok_and(|t| !t.is_empty())
+}
+
+/// Deletes what's in the trash for good. Returns how many items couldn't be deleted.
+pub fn empty_trash(trash_dir: &Path) -> io::Result<usize> {
+    Ok(trashed(trash_dir)?.iter().filter(|p| remove(p).is_err()).count())
+}
+
 /// Deletes for good.
 pub fn remove(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
@@ -505,6 +560,90 @@ mod tests {
         let mut v = vec!["Part 10", "part 2", "Part 1", "apple"];
         v.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(v, ["apple", "Part 1", "part 2", "Part 10"]);
+    }
+
+    #[test]
+    fn emptying_the_trash() {
+        let root = std::env::temp_dir().join(format!("fm-trash-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        let trash = root.join(".trash");
+        // No trash yet.
+        assert!(!has_trash(&trash));
+        assert_eq!(empty_trash(&trash).unwrap(), 0);
+        fs::create_dir_all(trash.join(".reading-states")).unwrap();
+        fs::create_dir_all(trash.join(".thumbnail-previews")).unwrap();
+        fs::write(trash.join(".metadata.json"), "{}").unwrap();
+        fs::write(trash.join(".fat32-epoch"), "").unwrap();
+        assert!(!has_trash(&trash));
+        // Dot names the user threw away go too.
+        fs::create_dir_all(trash.join(".git/objects")).unwrap();
+        fs::write(trash.join(".hidden"), "x").unwrap();
+        fs::write(trash.join("book.epub"), "x").unwrap();
+        assert!(has_trash(&trash));
+        assert_eq!(empty_trash(&trash).unwrap(), 0);
+        let mut left: Vec<_> = fs::read_dir(&trash).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, [".fat32-epoch", ".metadata.json", ".reading-states", ".thumbnail-previews"]);
+        assert!(!has_trash(&trash));
+        // The trash can't be read: an error, not "emptied".
+        fs::write(root.join("file"), "x").unwrap();
+        assert!(empty_trash(&root.join("file")).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn protected() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("fm-protected-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        let (home, local) = (root.join("mnt/us"), root.join("var/local"));
+        for dir in [home.join("documents/custom"), home.join("jobman/ssh"), home.join("custom"), home.join("Applications/Titos"),
+                    local.join("titos"), local.join("notes")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(home.join("emergency.sh"), "x").unwrap();
+        let protected = |p: PathBuf| is_protected(&p, &home);
+
+        // The user's own.
+        assert!(!protected(home.join("documents")));
+        assert!(!protected(home.join("documents/a.epub")));
+        assert!(!protected(home.join("custom fonts")));
+        // Only at the top of the home.
+        assert!(!protected(home.join("documents/custom")));
+        assert!(!protected(home.join("documents/emergency.sh")));
+        // The list, what's inside, and in any case.
+        for name in ["jobman", "custom", "Applications", "emergency.sh", "DISABLE_LAUNCHER", "titos-voyage", "Emergency.SH", "CUSTOM"] {
+            assert!(protected(home.join(name)), "{}", name);
+        }
+        assert!(protected(home.join("jobman/ssh")));
+        assert!(protected(home.join("titos-voyage/titos.ext3")));
+        assert!(protected(home.join("Applications/Titos/titos.sh")));
+        // The home itself, what holds it, and the rest of the system.
+        for p in [home.clone(), root.join("mnt"), local.join("titos"), local.join("notes/a.md"), local.clone(),
+                  PathBuf::from("/"), PathBuf::from("/etc/passwd"), PathBuf::from("/var/local/titos")] {
+            assert!(protected(p.clone()), "{}", p.display());
+        }
+        // A sibling whose name starts the same.
+        fs::create_dir_all(root.join("mnt/us2")).unwrap();
+        assert!(protected(root.join("mnt/us2/a")));
+        // `..`
+        assert!(protected(home.join("documents/../jobman")));
+        assert!(protected(home.join("documents/../../../var/local/titos")));
+        assert!(protected(home.join("documents/..")));
+        assert!(!protected(local.join("../../mnt/us/documents/a.epub")));
+        // Links: what they lead to is protected, the link itself isn't.
+        symlink(&local, home.join("documents/link")).unwrap();
+        symlink(home.join("jobman"), home.join("documents/ssh")).unwrap();
+        assert!(protected(home.join("documents/link/titos")));
+        assert!(protected(home.join("documents/ssh/ssh")));
+        assert!(!protected(home.join("documents/link")));
+        // The home reached through a link.
+        symlink(&home, root.join("us")).unwrap();
+        assert!(!is_protected(&root.join("us/documents"), &home));
+        assert!(is_protected(&home.join("jobman"), &root.join("us")));
+        // A folder that's gone.
+        assert!(protected(home.join("missing/a")));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

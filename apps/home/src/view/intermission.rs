@@ -357,19 +357,11 @@ impl View for Intermission {
 
                 font.render(fb, scheme[1], &plan, pt!(dx, dy));
 
-                // Since MuPDF is gone, `open` only knows books: icons go through `Image`.
-                let Some(pixmap) = Image::open("icons/dodecahedron.svg").and_then(|icon| {
-                    let (width, height) = icon.dims();
-                    let scale = (plan.width as f32 / width.max(height)) / 4.0;
-                    icon.pixmap(scale, 1)
-                }) else {
-                    return;
-                };
-                let dx = (self.rect.width() as i32 - pixmap.width as i32) / 2;
-                let dy = dy + 2 * x_height;
-                let pt = self.rect.min + pt!(dx, dy);
-
-                fb.draw_blended_pixmap(&pixmap, pt, scheme[1]);
+                // Titos' logo (`icons/ui-logo.svg`, or the icon pack's), as on Home.
+                let size = (plan.width / 3).max(x_height);
+                let center = self.rect.min + pt!(self.rect.width() as i32 / 2,
+                                                 dy + 2 * x_height + size / 2);
+                crate::view::ui::draw_icon(fb, "logo", size, center, scheme[1]);
             },
             Message::Image(ref path) => {
                 if let Some(image) = Image::open(path) {

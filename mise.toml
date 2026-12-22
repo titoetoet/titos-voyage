@@ -7,16 +7,19 @@
 #   mise run titos:build   # build Titos cho Kindle
 
 [tools]
+# Phiên bản đầy đủ: bản phát hành build lại được, và không tự nhận bản mới của công cụ nào.
 # Rust + target soft-float (Oasis 2, FW 5.16.2.1.1) và armhf (Kindle FW >= 5.16.3 là hard-float).
-rust = { version = "1.92", targets = "armv7-unknown-linux-gnueabi,arm-unknown-linux-gnueabihf", components = "clippy,rustfmt,llvm-tools" }
+rust = { version = "1.92.0", targets = "armv7-unknown-linux-gnueabi,arm-unknown-linux-gnueabihf", components = "clippy,rustfmt,llvm-tools" }
 # Zig làm linker/C compiler chéo, chọn được phiên bản glibc. Không cần toolchain Kobo/koxtoolchain.
-zig = "0.14"
-"github:rust-cross/cargo-zigbuild" = "0.20"
-"github:NixOS/patchelf" = "0.18"
-shellcheck = "latest"
+zig = "0.14.1"
+"github:rust-cross/cargo-zigbuild" = "0.20.1"
+"github:NixOS/patchelf" = "0.18.0"
+shellcheck = "0.11.0"
+# Kiểm tra .github/workflows (lint).
+actionlint = "1.7.12"
 # Ký bản phát hành Titos (titos:release) và đẩy lên GitHub Releases (titos:publish).
 minisign = "0.12"
-gh = "latest"
+gh = "2.107.0"
 
 [env]
 # Host SSH của Kindle (đặt alias trong ~/.ssh/config): `kindle` là Oasis 3; Oasis 2 là `koa2` (MISE_ENV=koa2).
@@ -36,7 +39,9 @@ TITOS_SIGN_KEY = "{{env.HOME}}/.config/titos/titos-update.key"
 # (update::DEFAULT_URL).
 TITOS_RELEASE_DEST = "github:titoetoet/titos-voyage"
 # Bản Plato để lấy thư viện armhf dựng sẵn (FreeType, HarfBuzz…) và mẫu gạch nối.
+# Đổi bản thì đổi cả sha256 (deploy/fetch.sh kiểm tra; GitHub ghi nó ở trang release).
 PLATO_VERSION = "0.9.45"
+PLATO_SHA256 = "d89b828ff02ae2c835e14476be58b5475c612310a101dae00ad367935cece8cb"
 
 # ---------------------------------------------------------------- Titos
 
@@ -50,11 +55,19 @@ run = [
 
 [tasks."titos:test"]
 description = "Chạy test của Titos và các crate chung trên host (cần font fallback cho test render EPUB)"
+depends = ["titos:assets"]
 run = [
-  "[ -d assets/fonts/fallback ] || tools/fetch-fallback-fonts.sh",
   "cargo test -p graphics -p document -p platform -p ui -p titos",
   "sh tools/test-titos-sh.sh",
 ]
+
+[tasks."titos:gate"]
+description = "Mọi kiểm tra phải qua trước khi phát hành: lint, test của Titos, các app, titos.sh, installer, script phát hành, và titos:smoke"
+# titos:test đã gồm tools/test-titos-sh.sh (vòng lặp, cập nhật, rollback của system/titos.sh).
+depends = ["lint", "titos:test", "apps:test", "installer:test", "release:test"]
+# titos:smoke sau cùng, một mình: nó đo thời gian giữa các lần chạm (chạm hai lần vào hình), và đã
+# hỏng một lần khi chạy song song với các bản build test (2026-12-22).
+run = "mise run titos:smoke"
 
 [tasks."rescue:emulator"]
 description = "Chạy màn hình cứu hộ của Titos (titos-rescue) trên PC (SDL2); RESCUE_CABLE=1: có cáp USB"
@@ -102,11 +115,18 @@ run = "python3 -I tools/drive-mode-screens.py"
 
 [tasks."titos:dist"]
 description = "Đóng gói apps/home/dist/ (binary, 5 thư viện C, font, script)"
+depends = ["titos:assets"]
 run = "apps/home/dist.sh"
 
 [tasks."titos:smoke"]
 description = "Thử nhanh các luồng đọc trên giả lập (lật trang, chọn chữ, Look Up, Explain) trước khi deploy"
+# Trang trên giả lập ngắt dòng theo mẫu gạch nối, như trên Kindle.
+depends = ["titos:assets"]
 run = "python3 -I tools/titos-smoke.py"
+
+[tasks."titos:assets"]
+description = "Tải phần của assets/ không nằm trong repo nếu còn thiếu (mẫu gạch nối, resources của Plato, font fallback)"
+run = "deploy/assets.sh"
 
 [tasks."titos:migrate"]
 description = "Một lần cho mỗi Kindle: chuyển bản cài Tito (/var/local/tito) sang Titos rồi cài lại tất cả"
@@ -119,45 +139,51 @@ ssh "$KINDLE_HOST" sh -s < deploy/titos-migrate.sh
 mise run kindle:install
 mise run titos:deploy
 mise run apps:deploy
-ssh "$KINDLE_HOST" "pidof titos >/dev/null || setsid sh $KINDLE_APP_DIR/titos.sh >/dev/null 2>&1 </dev/null 9>&- &"
+ssh "$KINDLE_HOST" sh -s "$KINDLE_APP_DIR" < deploy/titos-start.sh
 """
 
 [tasks."titos:deploy"]
-description = "Chép apps/home/dist/ sang Kindle qua SSH"
-dir = "apps/home"
+description = "Chép apps/home/dist/ sang Kindle qua SSH rồi mở lại Titos"
 # titos:smoke: không deploy khi lật trang, chọn chữ, Look Up hay Explain hỏng trên giả lập.
 depends = ["titos:dist", "titos:smoke"]
 # Deploy tách hard-link font/thư viện của app này: nối lại (deploy/kindle-dedupe.sh).
 depends_post = ["kindle:dedupe"]
-# Kindle không có rsync: gửi bằng tar qua SSH cho deploy/kindle-install.sh: khóa deploy, kiểm tra
-# chỗ trên /var/local trước khi dừng Titos, chép bản mới cạnh bản cũ trong lúc Titos vẫn chạy, rồi
-# mới dừng Titos và đổi tên (lỗi thì trả lại bản cũ). Hỏng giữa chừng: Titos vẫn là bản cũ, đủ mục.
-# Titos phải dừng trước khi đổi: thay thư viện/font mà Titos đang map thì nó chết vì "Bus error"
-# (màn hình e-ink vẫn giữ hình cũ nên trông như còn chạy mà không nhận chạm).
-# /tmp/titos_deploy (script tạo) báo cho titos.sh đừng bật lại UI Amazon khi Titos dừng.
-# titos.toml (và Settings.toml.old), .metadata.json, info.log trên máy không bị đụng tới.
-# apps/: chỉ thay launcher của Titos; launcher các deploy khác thêm vào (audiobooks.sh…) vẫn còn.
-# Khác rsync --delete: file thừa của bản cũ (nằm ngoài các mục của dist/) không bị xoá.
-run = '''
-scp -q ../../deploy/kindle-install.sh "$KINDLE_HOST:/var/tmp/"
-tar -C dist -cf - --exclude titos.toml --exclude Settings.toml --exclude Settings.toml.old --exclude .metadata.json --exclude info.log . \
-  | ssh "$KINDLE_HOST" sh /var/tmp/kindle-install.sh "$KINDLE_APP_DIR" titos apps
-# Dọn những gì bản cũ để lại (launcher Primitive Browser, bố cục bàn phím Plato…): cùng script
-# mà bản cập nhật chạy (system/scripts/post-update.sh).
-ssh "$KINDLE_HOST" sh "$KINDLE_APP_DIR/scripts/post-update.sh" "$KINDLE_APP_DIR"
-echo "Chạy lại Titos nếu nó vừa bị dừng: setsid sh $KINDLE_APP_DIR/titos.sh"
-'''
+# deploy/titos-deploy.sh: tar qua SSH cho deploy/kindle-install.sh, post-update.sh, rồi mở lại Titos
+# dù bước nào hỏng (Titos bị dừng mà không mở lại thì màn hình trông như bị treo).
+run = "deploy/titos-deploy.sh"
 
 [tasks."titos:release"]
-description = "Đóng gói bản phát hành Titos + các app (tar.gz, chữ ký minisign, latest.json) vào target/titos-release/"
+description = "Kiểm tra, đóng gói và ký bản phát hành Titos + các app (tar.gz, chữ ký minisign, latest.json) vào target/titos-release/"
 # Khóa ký: TITOS_SIGN_KEY = đường dẫn khóa bí mật minisign (ngoài repo). docs/titos/UPDATE.md §3.
-# Ghi chú cho người dùng: TITOS_RELEASE_NOTES. Cây làm việc phải sạch (TITOS_RELEASE_DIRTY=1 để thử).
+# Ghi chú cho người dùng: TITOS_RELEASE_NOTES. Cây làm việc phải sạch và HEAD phải là origin/main
+# (titos:release-guard; TITOS_RELEASE_DIRTY=1 để thử).
 # Gói gồm Titos và mọi app trong apps/multicall (Settings, Notes…): một phiên bản cho cả máy.
-depends = ["titos:dist", "titos:smoke", "apps:dist"]
-run = "deploy/titos-release.sh"
+# CI làm cùng các bước nhưng ký ở một job riêng (.github/workflows/release.yml).
+depends = ["titos:release-guard"]
+# Lần lượt, không song song (depends chạy cùng lúc): titos:smoke đo thời gian giữa các lần chạm và
+# hỏng khi bản build chéo chạy bên cạnh. apps:dist tự chạy titos:dist trước.
+# Thử một bản (không gate, không build lại): mise x -- deploy/titos-release.sh
+run = [
+  "mise run titos:gate",
+  "mise run apps:dist",
+  "deploy/titos-release.sh",
+]
+
+[tasks."titos:package"]
+description = "Chỉ đóng gói (chưa ký, không cần khóa) vào target/titos-release/; không chạy titos:gate"
+depends = ["titos:dist", "apps:dist"]
+run = "deploy/titos-package.sh"
+
+[tasks."titos:release-guard"]
+description = "Từ chối phát hành khi HEAD không phải origin/main (số build = số commit: bản cũ hơn sẽ có số thấp hơn)"
+run = "deploy/release-guard.sh"
+
+[tasks."release:test"]
+description = "Test các script phát hành (deploy/titos-*.sh, release-guard.sh) trên host, không cần mạng, với gh và khóa giả"
+run = "sh deploy/test-release.sh"
 
 [tasks."titos:publish"]
-description = "Đẩy bản trong target/titos-release/ lên TITOS_RELEASE_DEST (github:owner/repo hoặc đích rsync)"
+description = "Đẩy bản trong target/titos-release/ lên TITOS_RELEASE_DEST (github:owner/repo hoặc đích rsync); từ chối nếu build không cao hơn bản đang có"
 run = "deploy/titos-publish.sh"
 
 [tasks."titos:log"]
@@ -188,6 +214,10 @@ run = "apps/home/run-emulator.sh"
 # chỉ giống hệt nhau khi build từ cùng mã nguồn: sau khi đổi crate ui/graphics/platform, deploy
 # tất cả bằng `mise run apps:deploy` (một lần build, rồi dedupe). Thêm app mới vào multicall:
 # thêm `pub fn main` của nó vào APPS trong apps/multicall/src/main.rs.
+
+[tasks."apps:test"]
+description = "Test mọi app và crate không có trong titos:test, trên host"
+run = "cargo test --workspace --lib --exclude graphics --exclude document --exclude platform --exclude ui --exclude titos"
 
 [tasks."apps:dist"]
 description = "Đóng gói dist/ của mọi app trong apps/multicall (cho titos:release), không deploy"
@@ -644,5 +674,13 @@ usage = 'arg "[mode]" default="" help="watch-usb | fetch-usb"'
 run = 'tools/probe-kindle.sh "$KINDLE_HOST" "$usage_mode"'
 
 [tasks.lint]
-description = "shellcheck các script shell"
-run = "shellcheck -s sh -S warning system/*.sh system/applications/*.sh system/apps/*.sh system/scripts/*.sh deploy/app-*.sh deploy/kindle-install.sh deploy/kindle-dedupe.sh deploy/plato-download.sh tools/*.sh apps/*/run-emulator.sh apps/*/contrib/launcher-*.sh apps/*/contrib/titos-app.sh apps/audiobooks/contrib/audiobooks.sh apps/home/build.sh apps/home/dist.sh"
+description = "shellcheck các script shell, actionlint các workflow"
+run = [
+  "shellcheck -s sh -S warning system/*.sh system/applications/*.sh system/apps/*.sh system/scripts/*.sh system/scriptlets/*.sh system/kual/tito/bin/*.sh system/install/kpm/*.sh deploy/[!k]*.sh deploy/kindle-[!c]*.sh deploy/koa2-*.sh apps/*/run-emulator.sh apps/*/contrib/*.sh apps/home/build.sh apps/home/dist.sh",
+  # Báo nhầm: biến chỉ dùng trong chuỗi mà `check` eval, hay ở script nạp file đó (SC2034, layout.sh);
+  # "$out[…]" là tùy chọn của vips (SC1087).
+  "shellcheck -s sh -S warning -e SC1087,SC2034 system/install/*.sh system/progress/*.sh system/scripts/usb-drive/*.sh tools/*.sh",
+  # bash
+  "shellcheck -S warning thirdparty/download.sh deploy/kindle-connect.sh",
+  "actionlint",
+]

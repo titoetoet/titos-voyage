@@ -13,8 +13,9 @@ use crate::metadata::TextAlign;
 use crate::frontlight::LightLevels;
 use crate::warmth_schedule::WarmthSchedule;
 use crate::night_schedule::NightSchedule;
-use super::{Settings, ButtonScheme, RotationLock, FinishedAction, BottomRightGestureAction, ButtonHoldSettings,
+use super::{Settings, ButtonScheme, RotationLock, FinishedAction, ButtonHoldSettings,
             ParagraphBreakerSettings, RefreshRatePair, TapZones, RefreshRateSettings, ReaderSettings, HomeSettings, HomeLayout,
+            LibraryStyle,
             LibrarySettings, ImportSettings, BatterySettings, Intermissions, LightPreset};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,8 +97,6 @@ pub struct Touch {
     /// smaller side.
     pub edge_width: f32,
     pub corner_width: f32,
-    /// A swipe into the bottom right corner: "toggle-dithered" or "toggle-inverted".
-    pub bottom_right_gesture: BottomRightGestureAction,
     /// Where taps turn pages: "kindle" (the left quarter back, the rest forward, the top and
     /// bottom bands the bars) or "columns" (1/5 back, 3/5 the bars, 1/5 forward).
     pub tap_zones: TapZones,
@@ -150,6 +149,10 @@ pub struct Home {
     pub date_format: String,
     /// The index of the library shown, in `libraries`.
     pub library: usize,
+    /// The Library screen: "covers" or "list" (its own switch writes it).
+    pub library_style: LibraryStyle,
+    /// Fetch the feeds every few hours without being asked (the Feed's menu has the switch).
+    pub feeds_auto_refresh: bool,
     /// In bytes.
     pub trash_size_limit: u64,
     /// The Kindle's name, on the Wibu banner in place of "Titos"; empty: "Titos".
@@ -209,7 +212,6 @@ impl From<Settings> for TitosToml {
                 touch: Touch {
                     edge_width: r.strip_width,
                     corner_width: r.corner_width,
-                    bottom_right_gesture: r.bottom_right_gesture,
                     tap_zones: r.tap_zones,
                 },
             },
@@ -238,6 +240,8 @@ impl From<Settings> for TitosToml {
                 time_format: s.time_format,
                 date_format: s.date_format,
                 library: s.selected_library,
+                library_style: s.home.library_style,
+                feeds_auto_refresh: s.home.feeds_auto_refresh,
                 trash_size_limit: s.home.max_trash_size,
                 name: s.home.name,
                 libraries: s.libraries,
@@ -273,10 +277,10 @@ impl From<TitosToml> for Settings {
                 frontlight_levels: LightLevels { intensity: p.intensity, warmth: p.warmth },
             }).collect(),
             home: HomeSettings { layout: t.home.layout, picture: ui::titos_file::moved_picture(&t.home.picture), max_trash_size: t.home.trash_size_limit,
-                                 name: t.home.name.trim().to_string() },
+                                 name: t.home.name.trim().to_string(), library_style: t.home.library_style,
+                                 feeds_auto_refresh: t.home.feeds_auto_refresh },
             reader: ReaderSettings {
                 finished: r.finished,
-                bottom_right_gesture: r.touch.bottom_right_gesture,
                 strip_width: r.touch.edge_width,
                 corner_width: r.touch.corner_width,
                 font_path: r.font_folder,
@@ -461,7 +465,6 @@ warmth = 16.666666
         assert_eq!(s.home.max_trash_size, 33_554_432);
         let r = &s.reader;
         assert!(matches!(r.finished, FinishedAction::Close));
-        assert!(matches!(r.bottom_right_gesture, BottomRightGestureAction::ToggleDithered));
         assert_eq!((r.strip_width, r.corner_width), (0.6, 0.4));
         assert_eq!(r.font_path, "/mnt/us/fonts");
         assert_eq!(r.font_family, "Libertinus Serif");
@@ -513,6 +516,17 @@ warmth = 16.666666
     }
 
     #[test]
+    fn the_library_style_is_kept() {
+        let mut s = Settings::default();
+        assert_eq!(s.home.library_style, LibraryStyle::Covers);
+        s.home.library_style = LibraryStyle::List;
+        let text = toml::to_string(&s).unwrap();
+        assert!(text.contains("library-style = \"list\""));
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.home.library_style, LibraryStyle::List);
+    }
+
+    #[test]
     fn missing_keys_are_titos_defaults() {
         let s: Settings = toml::from_str("[reading]\nfont-size = 13.0\n").unwrap();
         let d = Settings::default();
@@ -534,5 +548,14 @@ warmth = 16.666666
         assert_eq!(again.page_press, Some(0));
         // Unset: left out, so deviced keeps its own.
         assert!(!toml::to_string(&Settings::default()).unwrap().contains("page-press"));
+    }
+
+    /// A file written before the reader's bent swipes went: its key is read past, and gone
+    /// at the next save.
+    #[test]
+    fn a_removed_key_is_read_past() {
+        let s: Settings = toml::from_str("[reading.touch]\nbottom-right-gesture = \"toggle-inverted\"\ncorner-width = 0.3\n").unwrap();
+        assert_eq!(s.reader.corner_width, 0.3);
+        assert!(!toml::to_string(&s).unwrap().contains("bottom-right-gesture"));
     }
 }

@@ -265,6 +265,7 @@ pub trait Measure {
 }
 
 /// Geometry of the formatted text, in pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Geo {
     pub width: i32,
     // Per nesting level.
@@ -298,88 +299,145 @@ pub struct Layout {
     pub widths: Vec<Vec<(usize, i32)>>,
     pub lines: Vec<VLine>,
     pub height: i32,
+    // What it was laid out from, for `relayout`.
+    text: String,
+    geo: Option<Geo>,
 }
 
 pub fn layout(text: &str, geo: &Geo, m: &mut dyn Measure) -> Layout {
+    relayout(Layout::default(), text, geo, m)
+}
+
+/// The layout of `text`, taking from `old` (the layout before an edit) the paragraphs that
+/// didn't change, before and after it: a key typed in a long note measures one paragraph.
+pub fn relayout(mut old: Layout, text: &str, geo: &Geo, m: &mut dyn Measure) -> Layout {
     let paras = paragraphs(text);
-    let mut all_segs = Vec::with_capacity(paras.len());
-    let mut all_widths = Vec::with_capacity(paras.len());
-    let mut lines = Vec::new();
+    let (n, was) = (paras.len(), if old.geo.as_ref() == Some(geo) { old.paras.len() } else { 0 });
+    // A paragraph's layout comes from its own text, its kind and level, and whether it's last.
+    let same = |i: usize, j: usize| {
+        let (a, b) = (&old.paras[i], &paras[j]);
+        a.kind == b.kind && a.level == b.level && a.content - a.start == b.content - b.start &&
+            (i + 1 == was) == (j + 1 == n) && old.text[a.start..a.end] == text[b.start..b.end]
+    };
+    let most = n.min(was);
+    let head = (0..most).take_while(|&i| same(i, i)).count();
+    let tail = (0..most - head).take_while(|&k| same(was - 1 - k, n - 1 - k)).count();
+
+    let mut segs = Vec::with_capacity(n);
+    let mut widths = Vec::with_capacity(n);
+    let mut lines = Vec::with_capacity(old.lines.len() + 1);
     let mut y = 0;
+    // The first line of the old layout not looked at yet.
+    let mut next = 0;
     for (pi, p) in paras.iter().enumerate() {
-        let segs = segments(text, p);
-        let mut ws: Vec<(usize, i32, char)> = Vec::new();
-        for s in &segs {
-            for (i, c) in text[s.start..s.end].char_indices() {
-                ws.push((s.start + i, m.advance(s.look, c), c));
-            }
+        let from = if pi < head { Some(pi) } else if pi >= n - tail { Some(was - (n - pi)) } else { None };
+        let first = lines.len();
+        match from {
+            Some(i) => {
+                // The same, some bytes further or back.
+                let start = old.paras[i].start;
+                let moved = |at: usize| at - start + p.start;
+                let mut s = std::mem::take(&mut old.segs[i]);
+                let mut w = std::mem::take(&mut old.widths[i]);
+                if start != p.start {
+                    s.iter_mut().for_each(|s| (s.start, s.end) = (moved(s.start), moved(s.end)));
+                    w.iter_mut().for_each(|w| w.0 = moved(w.0));
+                }
+                segs.push(s);
+                widths.push(w);
+                while old.lines[next].para < i {
+                    next += 1;
+                }
+                while let Some(l) = old.lines.get(next).filter(|l| l.para == i) {
+                    lines.push(VLine { start: moved(l.start), end: moved(l.end), ..l.clone() });
+                    next += 1;
+                }
+            },
+            None => {
+                let (s, w) = layout_para(text, p, pi + 1 == n, geo, m, &mut lines);
+                segs.push(s);
+                widths.push(w);
+            },
         }
-        if p.kind == Kind::Labels {
-            for k in 0..ws.len() {
-                if ws[k].2 == ' ' {
-                    ws[k].1 = geo.chip_gap;
-                    continue;
-                }
-                if k == 0 || ws[k - 1].2 == ' ' {
-                    ws[k].1 += geo.chip_pad;
-                }
-                if k + 1 == ws.len() || ws[k + 1].2 == ' ' {
-                    ws[k].1 += geo.chip_pad;
-                }
-            }
+        for l in &mut lines[first..] {
+            (l.para, l.y) = (pi, y);
+            y += l.height;
         }
-        let x = match p.kind {
-            Kind::Bullet | Kind::Task(_) | Kind::Numbered(..) => geo.indent * p.level as i32 + geo.item,
-            Kind::Quote => geo.quote,
-            _ => 0,
-        };
-        let avail = (geo.width - x).max(geo.item);
-        let (ascent, height) = if p.kind == Kind::Labels {
-            let (a, h) = m.line(Size::Body);
-            (a + (geo.chip_line - h) / 2, geo.chip_line)
-        } else if p.kind == Kind::Plain && p.content == p.end && pi + 1 < paras.len() {
-            // Blank lines separate blocks: they're shorter (not the last one, where one types).
-            let (a, h) = m.line(Size::Body);
-            (a * 3 / 5, h * 3 / 5)
-        } else {
-            m.line(base_look(p.kind).size)
-        };
-        let mut push = |start: usize, end: usize, y: &mut i32| {
-            lines.push(VLine { para: pi, start, end, x, y: *y, height, ascent });
-            *y += height;
-        };
-        let mut start = p.content;
-        let mut width = 0;
-        let mut last_break: Option<(usize, i32)> = None;
-        for &(i, w, c) in &ws {
-            if width + w > avail && i > start && c != ' ' {
-                match last_break.filter(|&(b, _)| b > start) {
-                    Some((b, bw)) => {
-                        push(start, b, &mut y);
-                        start = b;
-                        width -= bw;
-                    },
-                    None => {
-                        push(start, i, &mut y);
-                        start = i;
-                        width = 0;
-                    },
-                }
-                last_break = None;
-            }
-            width += w;
-            if c == ' ' {
-                last_break = Some((i + 1, width));
-            }
-        }
-        push(start, p.end, &mut y);
         if p.kind == Kind::Title {
             y += geo.title_gap;
         }
-        all_segs.push(segs);
-        all_widths.push(ws.into_iter().map(|(i, w, _)| (i, w)).collect());
     }
-    Layout { paras, segs: all_segs, widths: all_widths, lines, height: y }
+    Layout { paras, segs, widths, lines, height: y, text: text.to_string(), geo: Some(geo.clone()) }
+}
+
+/// The segments and the widths of a paragraph (`last` of the text or not); its lines go to
+/// `lines`, their number and place (`para`, `y`) left to the caller.
+fn layout_para(text: &str, p: &Para, last: bool, geo: &Geo, m: &mut dyn Measure,
+               lines: &mut Vec<VLine>) -> (Vec<Seg>, Vec<(usize, i32)>) {
+    let segs = segments(text, p);
+    let mut ws: Vec<(usize, i32, char)> = Vec::new();
+    for s in &segs {
+        for (i, c) in text[s.start..s.end].char_indices() {
+            ws.push((s.start + i, m.advance(s.look, c), c));
+        }
+    }
+    if p.kind == Kind::Labels {
+        for k in 0..ws.len() {
+            if ws[k].2 == ' ' {
+                ws[k].1 = geo.chip_gap;
+                continue;
+            }
+            if k == 0 || ws[k - 1].2 == ' ' {
+                ws[k].1 += geo.chip_pad;
+            }
+            if k + 1 == ws.len() || ws[k + 1].2 == ' ' {
+                ws[k].1 += geo.chip_pad;
+            }
+        }
+    }
+    let x = match p.kind {
+        Kind::Bullet | Kind::Task(_) | Kind::Numbered(..) => geo.indent * p.level as i32 + geo.item,
+        Kind::Quote => geo.quote,
+        _ => 0,
+    };
+    let avail = (geo.width - x).max(geo.item);
+    let (ascent, height) = if p.kind == Kind::Labels {
+        let (a, h) = m.line(Size::Body);
+        (a + (geo.chip_line - h) / 2, geo.chip_line)
+    } else if p.kind == Kind::Plain && p.content == p.end && !last {
+        // Blank lines separate blocks: they're shorter (not the last one, where one types).
+        let (a, h) = m.line(Size::Body);
+        (a * 3 / 5, h * 3 / 5)
+    } else {
+        m.line(base_look(p.kind).size)
+    };
+    let mut push = |start: usize, end: usize| lines.push(VLine { para: 0, start, end, x, y: 0, height, ascent });
+    let mut start = p.content;
+    let mut width = 0;
+    let mut last_break: Option<(usize, i32)> = None;
+    for &(i, w, c) in &ws {
+        if width + w > avail && i > start && c != ' ' {
+            match last_break.filter(|&(b, _)| b > start) {
+                Some((b, bw)) => {
+                    push(start, b);
+                    start = b;
+                    width -= bw;
+                },
+                None => {
+                    push(start, i);
+                    start = i;
+                    width = 0;
+                },
+            }
+            last_break = None;
+        }
+        width += w;
+        if c == ' ' {
+            last_break = Some((i + 1, width));
+        }
+    }
+    push(start, p.end);
+    (segs, ws.into_iter().map(|(i, w, _)| (i, w)).collect())
 }
 
 impl Layout {
@@ -756,4 +814,63 @@ mod tests {
         assert_eq!(e.cursor, e.text.find("\nba").unwrap());
     }
 
+
+    /// Counts what is measured; bold is wider, to tell looks apart.
+    struct Counting(usize);
+
+    impl Measure for Counting {
+        fn advance(&mut self, look: Look, _: char) -> i32 {
+            self.0 += 1;
+            if look.bold { 12 } else { 10 }
+        }
+
+        fn line(&mut self, size: Size) -> (i32, i32) {
+            Mono.line(size)
+        }
+    }
+
+    fn assert_same(a: &Layout, b: &Layout, text: &str) {
+        assert_eq!((&a.paras, &a.segs, &a.widths, &a.lines, a.height), (&b.paras, &b.segs, &b.widths, &b.lines, b.height), "{:?}", text);
+    }
+
+    #[test]
+    fn relayout_is_layout() {
+        let pieces = ["a", "é", " ", "\n", "\n\n", "**", "`", "```\n", "- ", "- [ ] việc\n", "# ", "> ", "#nhãn ", "word word word ", "1. "];
+        let geo = Geo { title_gap: 7, ..geo(90) };
+        let mut text = "Title\n\nSome words here\n- one\n- two **bold**\n```\ncode\n```\n#label".to_string();
+        let mut l = layout(&text, &geo, &mut Counting(0));
+        // Edits anywhere, from a small generator: always as if laid out from nothing.
+        let mut seed: usize = 12345;
+        let mut random = |n: usize| {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
+            (seed >> 8) % n
+        };
+        for _ in 0..3000 {
+            let at = |i: usize, text: &str| (0..=i).rev().find(|&i| text.is_char_boundary(i)).unwrap();
+            let start = at(random(text.len() + 1), &text);
+            if random(5) < 2 || text.len() > 400 {
+                let end = at((start + random(12)).min(text.len()), &text).max(start);
+                text.replace_range(start..end, "");
+            } else {
+                text.insert_str(start, pieces[random(pieces.len())]);
+            }
+            l = relayout(l, &text, &geo, &mut Counting(0));
+            assert_same(&l, &layout(&text, &geo, &mut Counting(0)), &text);
+        }
+        // Another width: all of it again.
+        let wide = Geo { width: 200, ..geo.clone() };
+        assert_same(&relayout(l, &text, &wide, &mut Counting(0)), &layout(&text, &wide, &mut Counting(0)), &text);
+    }
+
+    #[test]
+    fn typing_measures_one_paragraph() {
+        let mut text = "Title\n".to_string() + &"a line of a long note\n".repeat(500);
+        let geo = geo(300);
+        let l = layout(&text, &geo, &mut Counting(0));
+        text.insert(6 + 22 * 250, 'x');
+        let mut m = Counting(0);
+        let again = relayout(l, &text, &geo, &mut m);
+        assert_eq!(m.0, 22);
+        assert_same(&again, &layout(&text, &geo, &mut Counting(0)), "");
+    }
 }

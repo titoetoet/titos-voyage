@@ -72,9 +72,6 @@ every-dark = 6
 # screen's smaller side.
 edge-width = 0.6
 corner-width = 0.4
-# A swipe into the bottom right corner. Possible values: "toggle-dithered",
-# "toggle-inverted".
-bottom-right-gesture = "toggle-dithered"
 # Where a tap turns the page. "kindle": the left quarter goes back, the rest of the page
 # forward, a band along the top and the bottom shows the bars. "columns": the left fifth
 # back, the right fifth forward, the middle the bars.
@@ -131,6 +128,12 @@ time-format = "%-I:%M %p"
 date-format = "%A, %B %-d, %Y"
 # The library shown: its index in [[home.libraries]], from 0.
 library = 0
+# The Library screen's books: "covers" or "list" (its own switch writes it).
+library-style = "covers"
+# Fetch the feeds every few hours on their own, when Titos starts, the Kindle wakes or Wi-Fi
+# comes back (without the articles' full texts: those come when the Feed is opened).
+# false: only with the Feed open, or its refresh button.
+feeds-auto-refresh = true
 # The trash's size limit, in bytes: past it, the oldest books in it are deleted.
 trash-size-limit = 33_554_432
 

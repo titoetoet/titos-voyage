@@ -9,8 +9,6 @@ mod selection;
 
 use std::thread;
 use std::time::{Duration, Instant};
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -48,13 +46,12 @@ use crate::view::notification::Notification;
 use crate::view::explain::Explain;
 use crate::view::footnote::Footnote;
 use crate::view::picture::Picture;
-use crate::settings::{guess_frontlight, FinishedAction, BottomRightGestureAction, ButtonHoldAction, TapZones, TapZone};
+use crate::settings::{FinishedAction, ButtonHoldAction, TapZones, TapZone};
 
 /// The largest text the reading settings offer, in points, whatever `titos.toml` says
 /// (it used to stop at 1.5 times the default size).
 const MAX_FONT_SIZE: f32 = 28.0;
 use crate::document::prepared::{layout_settings, LayoutSettings, PreparedSlot};
-use crate::frontlight::LightLevels;
 use crate::gesture::{GestureEvent, QuickHolds};
 use crate::document::book::{self, Book, Chapter, Pos, Target, Word, ResolvedToc};
 use crate::document::{SimpleTocEntry, TocLocation};
@@ -71,6 +68,24 @@ use crate::view::home::feeds::FeedsAction;
 const HISTORY_SIZE: usize = 32;
 /// Page turns the back chip stays for after a jump.
 const BACK_CHIP_TURNS: u8 = 3;
+/// Titos: the reading position is saved every so many pages or so long after it changed, not
+/// only when the reader goes away: a crash or a kill in between loses a few pages at most.
+const SAVE_EVERY_PAGES: usize = 8;
+const SAVE_EVERY: Duration = Duration::from_secs(120);
+/// Titos: that save waits for the reader to have been left alone this long: it writes the
+/// book's whole reading state (every highlight) and syncs it, on the thread that draws the
+/// pages. Done in the page turn that made it due, that page waited for the storage.
+const SAVE_QUIET: Duration = Duration::from_millis(1500);
+/// Titos: pages leafed through without such a moment: saved all the same once this many
+/// have gone by.
+const SAVE_AT_LATEST_PAGES: usize = 4 * SAVE_EVERY_PAGES;
+/// Titos: a search stops at this many matches ("First N results"): a common word matched on
+/// every page, each match an event for the main loop and boxes kept for good.
+const MAX_SEARCH_RESULTS: usize = 500;
+/// Titos: a thread that walks the book (the search, the table of contents) lets go of it this
+/// long after each page or entry: a page turn waiting for the book gets it then, where the
+/// search took it again at once, page after page.
+const BOOK_PAUSE: Duration = Duration::from_millis(1);
 const RECT_DIST_JITTER: f32 = 24.0;
 // Titos: how far from a word a tap still selects it (the gaps between paragraphs show the bars).
 const TAP_WORD_JITTER: f32 = 6.0;
@@ -94,8 +109,10 @@ static WEB_LOADING: AtomicBool = AtomicBool::new(false);
 /// Titos: `Event::OpenUrl`. Loads the page in the background, then has the app open it in a new
 /// reader (`Event::OpenWebPage`, or `Event::OpenHtml` for its reader view); Back comes back here.
 pub fn open_url(url: &str, mode: WebMode, hub: &Hub, context: &Context) {
-    if !context.online {
-        hub.send(Event::Notify("No connection.".to_string())).ok();
+    // Wi-Fi turned off on purpose: left off. Only idled off to save the battery
+    // (`context.online` is false then too), the thread below wakes it, as the feeds do.
+    if wifi_off(context.settings.wifi, context.online) {
+        hub.send(Event::Notify("Wi-Fi is off.".to_string())).ok();
         return;
     }
     if WEB_LOADING.swap(true, AtomicOrdering::SeqCst) {
@@ -105,6 +122,7 @@ pub fn open_url(url: &str, mode: WebMode, hub: &Hub, context: &Context) {
     let url = url.to_string();
     let hub = hub.clone();
     thread::spawn(move || {
+        let online = ::ui::net::ensure_online(::ui::net::WAIT);
         let page = match mode {
             WebMode::FullPage => crate::web::fetch_page(&url).map(Event::OpenWebPage),
             WebMode::ReaderView => crate::web::reader_page(&url).map(|html| Event::OpenHtml(html, None)),
@@ -114,10 +132,17 @@ pub fn open_url(url: &str, mode: WebMode, hub: &Hub, context: &Context) {
             Ok(evt) => { hub.send(evt).ok(); },
             Err(e) => {
                 eprintln!("Can't open {}: {:#}.", url, e);
-                hub.send(Event::Notify(format!("Can't open the page: {}.", e))).ok();
+                let message = if online { format!("Can't open the page: {}.", e) } else { "No connection.".to_string() };
+                hub.send(Event::Notify(message)).ok();
             },
         }
     });
+}
+
+/// Whether a request is not even to be tried: Wi-Fi is off in the settings (`wifi`), and
+/// nothing else connects (`online`: the emulator has no Wi-Fi setting to speak of).
+fn wifi_off(wifi: bool, online: bool) -> bool {
+    !wifi && !online
 }
 
 /// Dark mode is the reader's alone (`appearance.dark-mode`, its Theme sheet): the screen is
@@ -139,10 +164,14 @@ pub struct Reader {
     doc: Arc<Mutex<Box<dyn Book>>>,
     cache: BTreeMap<usize, Resource>,                // Cached page pixmaps.
     unrendered: FxHashSet<usize>,                    // Titos: the blank ones of `cache`, failed.
+    blank_notified: Option<usize>,                   // Titos: the blank page last said to be so.
     prefetch: Arc<AtomicUsize>,                      // Bumped on each update: older prefetches stop.
     epoch: usize,                                    // Titos: the layout's, new when the cache is cleared.
     chunks: Vec<RenderChunk>,                        // Chunks of pages being rendered.
     text: FxHashMap<usize, Vec<Word>>,               // Words of the current chunks.
+    // Titos: the same words as the vocabulary keeps them (`vocabulary::normalize`), made once
+    // per page (`load_text`): drawing the page looks each of them up in `vocabulary`.
+    text_keys: FxHashMap<usize, Vec<String>>,
     annotations: FxHashMap<usize, Vec<Annotation>>,  // Annotations for the current chunks.
     noninverted_regions: FxHashMap<usize, Vec<Boundary>>,
     focus: Option<ViewId>,
@@ -175,7 +204,14 @@ pub struct Reader {
     // A bookmark, highlight or note was added, changed or removed: saved after the event.
     marks_changed: bool,
     finished: bool,
-    page_end: Option<usize>,                         // Titos: where the next page starts (`update`).
+    // Titos: the page the reading position was last saved at (or seen: `position_seen`), the
+    // pages gone to since, and when the first of them was.
+    saved_position: (usize, usize, Option<Instant>),
+    // Titos: when the last of those pages was gone to, and when the `SavePosition` that is
+    // on its way is due (`position_seen`).
+    last_turn: Instant,
+    save_asked: Option<Instant>,
+    page_end: Option<usize>,                         // Titos: where the page shown ends (`update`).
     // Where to hand the document back when the reader goes away, with its path and
     // layout settings (set by `quit`).
     prepared: Option<(PreparedSlot, PathBuf, LayoutSettings)>,
@@ -186,8 +222,9 @@ pub struct Reader {
     web: Option<(String, WebMode)>,
     // Font size changes asked: taps on A−/A+ in a row lay the book out once.
     font_changes: usize,
-    // The table of contents with its entries' positions, resolved when first needed.
-    resolved_toc: RefCell<Option<Rc<ResolvedToc>>>,
+    // The table of contents with its entries' positions: resolved in the background once the
+    // book is open (`resolve_toc_ahead`), or here when it's needed before that's done.
+    resolved_toc: TocSlot,
     // After a jump (a link, a footnote, the contents…): "← p. N" at the bottom of the page,
     // back to where the jump started, for a few page turns.
     back_chip: Option<BackChip>,
@@ -204,6 +241,8 @@ pub struct Reader {
     // underlined faintly where they come again.
     vocabulary: FxHashSet<String>,
 }
+
+type TocSlot = Arc<Mutex<Option<Arc<ResolvedToc>>>>;
 
 #[derive(Debug)]
 struct BackChip {
@@ -261,6 +300,8 @@ struct Search {
     running: Arc<AtomicBool>,
     current_page: usize,
     results_count: usize,
+    /// Titos: stopped at `MAX_SEARCH_RESULTS`.
+    capped: bool,
 }
 
 // Titos: searches' and layouts' ids, across readers.
@@ -279,6 +320,7 @@ impl Default for Search {
             running: Arc::new(AtomicBool::new(true)),
             current_page: 0,
             results_count: 0,
+            capped: false,
         }
     }
 }
@@ -344,19 +386,24 @@ impl Reader {
         let dims = context.display.dims;
         let dims = if bilingual.is_some() && dims.0 > dims.1 { (dims.0 / 2, dims.1) } else { dims };
         let layout_settings = layout_settings(info.reader.as_ref(), settings, dims);
-        let doc = context.prepared.take(&path, &layout_settings).or_else(|| {
-            book::open(&path).map(|mut doc| {
-                doc.set_layout(&layout_settings);
-                doc
-            })
+        // A prepared book has this layout already: it's told all the same, for the chapters
+        // that couldn't be read when it was last open (`Book::set_layout`).
+        let doc = context.prepared.take(&path, &layout_settings).or_else(|| book::open(&path)).map(|mut doc| {
+            doc.set_layout(&layout_settings);
+            doc
         });
 
         doc.and_then(|mut doc| {
-            let first_location = doc.page_at(0)?;
+            // Where it was left, or its first page (a new book, a finished one, a position
+            // that no longer holds). Only that page's chapter is laid out here, on the main
+            // thread: the first chapter used to be too, every time, just to know that the
+            // book has a page.
+            let left_at = info.reader.as_ref().filter(|r| !r.finished).map(|r| r.current_page);
+            let current_page = left_at.and_then(|pos| doc.page_at(pos))
+                                      .or_else(|| doc.page_at(0))?;
 
             let mut contrast = Contrast::default();
             let pages_count = doc.end();
-            let current_page;
 
             // TODO: use get_or_insert_with?
             if let Some(ref mut r) = info.reader {
@@ -364,11 +411,8 @@ impl Reader {
 
                 if r.finished {
                     r.finished = false;
-                    r.current_page = first_location;
+                    r.current_page = current_page;
                 }
-
-                current_page = doc.page_at(r.current_page)
-                                  .unwrap_or(first_location);
 
                 if let Some(exponent) = r.contrast_exponent {
                     contrast.exponent = exponent;
@@ -378,8 +422,6 @@ impl Reader {
                     contrast.gray = gray;
                 }
             } else {
-                current_page = first_location;
-
                 info.reader = Some(ReaderInfo {
                     current_page,
                     pages_count,
@@ -396,17 +438,19 @@ impl Reader {
 
             hub.send(Event::Update(UpdateMode::Partial)).ok();
 
-            Some(Reader {
+            let reader = Reader {
                 id,
                 rect,
                 children: Vec::new(),
                 doc: Arc::new(Mutex::new(doc)),
                 cache: BTreeMap::new(),
                 unrendered: FxHashSet::default(),
+            blank_notified: None,
                 prefetch: Arc::new(AtomicUsize::new(0)),
                 epoch: next_id(),
                 chunks: Vec::new(),
                 text: FxHashMap::default(),
+                text_keys: FxHashMap::default(),
                 annotations: FxHashMap::default(),
                 noninverted_regions: FxHashMap::default(),
                 focus: None,
@@ -431,12 +475,15 @@ impl Reader {
                 ephemeral: false,
                 marks_changed: false,
                 finished: false,
+                saved_position: (current_page, 0, None),
+                last_turn: Instant::now(),
+                save_asked: None,
                 page_end: None,
                 prepared: None,
                 article: None,
                 web: None,
                 font_changes: 0,
-                resolved_toc: RefCell::new(None),
+                resolved_toc: TocSlot::default(),
                 back_chip: None,
                 progress_line: context.settings.reader.progress_line,
                 edge_light: Default::default(),
@@ -444,7 +491,9 @@ impl Reader {
                     .then_some((context.display.rotation + 3) % 4),
                 bilingual,
                 vocabulary,
-            })
+            };
+            reader.resolve_toc_ahead();
+            Some(reader)
         })
     }
 
@@ -510,17 +559,19 @@ impl Reader {
 
         hub.send(Event::Update(UpdateMode::Partial)).ok();
 
-        Reader {
+        let reader = Reader {
             id,
             rect,
             children: Vec::new(),
             doc: Arc::new(Mutex::new(doc)),
             cache: BTreeMap::new(),
             unrendered: FxHashSet::default(),
+            blank_notified: None,
             prefetch: Arc::new(AtomicUsize::new(0)),
             epoch: next_id(),
             chunks: Vec::new(),
             text: FxHashMap::default(),
+            text_keys: FxHashMap::default(),
             annotations: FxHashMap::default(),
             noninverted_regions: FxHashMap::default(),
             focus: None,
@@ -545,22 +596,27 @@ impl Reader {
             ephemeral: true,
             marks_changed: false,
             finished: false,
+            saved_position: (current_page, 0, None),
+            last_turn: Instant::now(),
+            save_asked: None,
             page_end: None,
             prepared: None,
             article,
             web,
             font_changes: 0,
-            resolved_toc: RefCell::new(None),
+            resolved_toc: TocSlot::default(),
             back_chip: None,
             progress_line: context.settings.reader.progress_line,
             edge_light: Default::default(),
             bilingual: None,
             bilingual_rotation: None,
             vocabulary: FxHashSet::default(),
-        }
+        };
+        reader.resolve_toc_ahead();
+        reader
     }
 
-    fn load_pixmap(&mut self, location: usize) {
+    fn load_pixmap(&mut self, location: usize, hub: &Hub) {
         self.drop_unrendered(location);
         if self.cache.contains_key(&location) {
             return;
@@ -570,6 +626,13 @@ impl Reader {
             let mut doc = self.doc.lock().unwrap();
             (doc.render_page(location, CURRENT_DEVICE.color_samples()), doc.page_size())
         };
+        // Titos: shown blank (`store_pixmap`): said once, not at each redraw of the page.
+        if pixmap.is_some() {
+            self.blank_notified = None;
+        } else if self.blank_notified.replace(location) != Some(location) {
+            eprintln!("Reader: the page at {} couldn't be drawn.", location);
+            hub.send(Event::Notify("This page can't be shown.".to_string())).ok();
+        }
         self.store_pixmap(location, pixmap, dims);
     }
 
@@ -610,16 +673,23 @@ impl Reader {
             return;
         }
 
-        let mut doc = self.doc.lock().unwrap();
-        let words = doc.page_words(location);
+        let words = self.doc.lock().unwrap().page_words(location);
+        self.text_keys.insert(location, words.iter().map(|w| crate::vocabulary::normalize(&w.text)).collect());
         self.text.insert(location, words);
     }
 
     fn go_to_page(&mut self, location: usize, record: bool, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
-        let (loc, bytes_per_page) = {
+        let (loc, failed, bytes_per_page) = {
             let mut doc = self.doc.lock().unwrap();
-            (doc.page_at(location), doc.bytes_per_page())
+            let loc = doc.page_at(location);
+            (loc, doc.failed(), doc.bytes_per_page())
         };
+        // Titos: the contents, the scrubber or a link led where the book can't be read: said,
+        // where nothing happened at all.
+        if loc.is_none() && failed {
+            eprintln!("Reader: no page at {}, the book couldn't be read.", location);
+            hub.send(Event::Notify("Can't open this part of the book.".to_string())).ok();
+        }
 
         if let Some(location) = loc {
             if record {
@@ -688,83 +758,13 @@ impl Reader {
         }
     }
 
-    fn text_location_range(&self) -> Option<[Pos; 2]> {
-        let mut min_loc = None;
-        let mut max_loc = None;
-        for chunk in &self.chunks {
-            for word in &self.text[&chunk.location] {
-                let rect = (word.rect * chunk.scale).to_rect();
-                if rect.overlaps(&chunk.frame) {
-                    if let Some(ref mut min) = min_loc {
-                        if word.pos < *min {
-                            *min = word.pos;
-                        }
-                    } else {
-                        min_loc = Some(word.pos);
-                    }
-                    if let Some(ref mut max) = max_loc {
-                        if word.pos > *max {
-                            *max = word.pos;
-                        }
-                    } else {
-                        max_loc = Some(word.pos);
-                    }
-                }
-            }
-        }
-
-        min_loc.and_then(|min| max_loc.map(|max| [min, max]))
-    }
-
-    /// The bookmarks on the page shown, which ends where the next starts (`end`). A bookmark
+    /// The bookmarks on the page shown, which ends at `end` (`Book::page_end`). A bookmark
     /// is where its page started when it was set: with another font size, margins or the
     /// screen turned, the same text is in the middle of a page.
     fn bookmarks_here(&self, end: Option<usize>) -> Vec<usize> {
-        let start = self.current_page;
-        let end = end.unwrap_or(usize::MAX).max(start + 1);
         self.info.reader.as_ref()
-            .map(|r| r.bookmarks.range(start..end).copied().collect())
+            .map(|r| bookmarks_on_page(&r.bookmarks, self.current_page, end))
             .unwrap_or_default()
-    }
-
-    fn go_to_bookmark(&mut self, dir: CycleDir, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
-        // Past the ones on this page.
-        let after = self.page_end.unwrap_or(0).max(self.current_page + 1);
-        let loc_bkm = self.info.reader.as_ref().and_then(|r| {
-            match dir {
-                CycleDir::Next => r.bookmarks.range(after ..)
-                                   .next().cloned(),
-                CycleDir::Previous => r.bookmarks.range(.. self.current_page)
-                                       .next_back().cloned(),
-            }
-        });
-
-        if let Some(location) = loc_bkm {
-            self.go_to_page(location, true, hub, rq, context);
-        }
-    }
-
-    fn go_to_annotation(&mut self, dir: CycleDir, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
-        let loc_annot = self.info.reader.as_ref().and_then(|r| {
-            match dir {
-                CycleDir::Next => self.text_location_range().and_then(|[_, max]| {
-                    r.annotations.iter()
-                     .filter(|annot| annot.selection[0] > max)
-                     .map(|annot| annot.selection[0]).min()
-                     
-                }),
-                CycleDir::Previous => self.text_location_range().and_then(|[min, _]| {
-                    r.annotations.iter()
-                     .filter(|annot| annot.selection[1] < min)
-                     .map(|annot| annot.selection[1]).max()
-                     
-                }),
-            }
-        });
-
-        if let Some(location) = loc_annot {
-            self.go_to_page(location, true, hub, rq, context);
-        }
     }
 
     fn go_to_last_page(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
@@ -946,7 +946,7 @@ impl Reader {
             pages_count: self.pages_count,
             bytes_per_page: doc.bytes_per_page().round() as usize,
         };
-        let bookmarked = !self.bookmarks_here(doc.next_page(self.current_page)).is_empty();
+        let bookmarked = !self.bookmarks_here(doc.page_end(self.current_page)).is_empty();
         (chapter, progress, bookmarked)
     }
 
@@ -1134,14 +1134,12 @@ impl Reader {
         let bookmark_here = here(&mut bookmarks.iter().map(|b| b.location));
         let note_here = here(&mut notes.iter().map(|n| n.selection[0]));
 
-        // The words looked up, in the order they were, with the start of their meaning.
+        // The words looked up, in the order they were. Their meanings are the popup's to look
+        // up, for the rows it shows (a dictionary lookup per word, here, for every tab and at
+        // each bookmark toggled).
         let words: Vec<WordItem> = self.vocabulary_key().map(|key| crate::vocabulary::words(&key)).unwrap_or_default()
-            .into_iter().map(|w| {
-                let meaning = crate::dictionary::lookup(&w.word).first()
-                    .map(|e| crate::dictionary::card_meaning(e).split_whitespace().collect::<Vec<_>>().join(" "))
-                    .unwrap_or_default();
-                WordItem { word: w.word, meaning, location: w.pos, carded: w.carded }
-            }).collect();
+            .into_iter().map(|w| WordItem { word: w.word, meaning: None, location: w.pos, carded: w.carded })
+            .collect();
 
         Contents {
             chapters,
@@ -1201,6 +1199,8 @@ impl Reader {
         match action {
             ReadingAction::Settings(tab) => self.toggle_reading_settings(tab, hub, rq, context),
             ReadingAction::FontSize(size) => self.ask_font_size(size, hub, rq, context),
+            // Taken before this (`View::handle_event`).
+            ReadingAction::SavePosition => (),
             ReadingAction::ApplyFontSize(change) => {
                 if change == self.font_changes {
                     if let Some(size) = self.info.reader.as_ref().and_then(|r| r.font_size) {
@@ -1212,6 +1212,10 @@ impl Reader {
             ReadingAction::MarginWidth(mw) => self.set_margin_width(mw, hub, rq, context),
             ReadingAction::TextAlign(align) => self.set_text_align(align, hub, rq, context),
             ReadingAction::Weight(weight) => {
+                // As the other setters: the book isn't given another layout under a search.
+                if self.search_busy(hub) {
+                    return;
+                }
                 if let Some(ref mut r) = self.info.reader {
                     r.text_weight = Some(weight).filter(|&w| w != DEFAULT_TEXT_WEIGHT);
                 }
@@ -1282,7 +1286,7 @@ impl Reader {
             return;
         }
         context.settings.reader.ignore_document_css = !enabled;
-        self.relayout(context);
+        self.relayout(hub, rq, context);
         self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
@@ -1316,7 +1320,7 @@ impl Reader {
             r.text_weight = None;
             r.contrast_theme = None;
         }
-        self.relayout(context);
+        self.relayout(hub, rq, context);
         self.update_tone();
         self.clear_cache();
         self.text.clear();
@@ -1329,13 +1333,13 @@ impl Reader {
         if self.search.is_none() {
             return;
         }
-        let (count, current_page, pages_count) = {
+        let (count, capped, current_page, pages_count) = {
             let s = self.search.as_ref().unwrap();
-            (s.results_count, s.current_page, s.highlights.len())
+            (s.results_count, s.capped, s.current_page, s.highlights.len())
         };
         if let Some(index) = locate::<ResultsBar>(self) {
             let results_bar = self.child_mut(index).downcast_mut::<ResultsBar>().unwrap();
-            results_bar.update_results_label(count, rq);
+            results_bar.update_results_label(count, capped, rq);
             results_bar.update_page_label(current_page, pages_count, rq);
             results_bar.update_icons(current_page, pages_count, rq);
         }
@@ -1406,8 +1410,10 @@ impl Reader {
 
         self.chunks.clear();
         let location = self.current_page;
-        self.page_end = self.doc.lock().unwrap().next_page(location);
-        self.load_pixmap(location);
+        // Where the page ends, for its bookmarks: from its own chapter (`Book::page_end`).
+        // `next_page` laid out the next chapter here, before a chapter's last page was shown.
+        self.page_end = self.doc.lock().unwrap().page_end(location);
+        self.load_pixmap(location, hub);
         self.load_text(location);
         let Resource { frame, scale, .. } = self.cache[&location];
         // Bilingual mode: the page on the left.
@@ -1432,10 +1438,11 @@ impl Reader {
         // The words of the pages kept, no more: they'd pile up with every page read.
         let cache = &self.cache;
         self.text.retain(|location, _| cache.contains_key(location));
+        self.text_keys.retain(|location, _| cache.contains_key(location));
 
         self.update_annotations();
         self.update_noninverted_regions(context.fb.inverted());
-        self.request_translations(hub, context);
+        self.request_translations(&[location], hub, context);
 
         {
             // The next page, then the previous one, rendered here, away from the main thread:
@@ -1444,6 +1451,8 @@ impl Reader {
             let generation = self.prefetch.fetch_add(1, AtomicOrdering::SeqCst) + 1;
             let prefetch = self.prefetch.clone();
             let epoch = self.epoch;
+            // Bilingual mode: the next page's translation is asked once that page is known.
+            let translating = self.bilingual_active();
             let cached: Vec<usize> = self.cache.keys().copied().collect();
             let doc = self.doc.clone();
             let hub = hub.clone();
@@ -1456,6 +1465,9 @@ impl Reader {
                     }
                     let mut doc = doc.lock().unwrap();
                     let Some(location) = neighbor(doc.as_mut(), first_location, last_location) else { continue };
+                    if translating && location > last_location {
+                        hub.send(Event::NextPage(epoch, last_location, location)).ok();
+                    }
                     if cached.contains(&location) || prefetch.load(AtomicOrdering::SeqCst) != generation {
                         continue;
                     }
@@ -1490,60 +1502,63 @@ impl Reader {
             let mut started = false;
             // Titos: around once, no more: a book whose pages can't be found no longer loops.
             let mut wrapped = false;
+            let mut sent = 0;
 
-            loop {
-                if !running.load(AtomicOrdering::Relaxed) {
-                    break;
-                }
+            while running.load(AtomicOrdering::Relaxed) && sent < MAX_SEARCH_RESULTS {
+                // Titos: the book is held for one page's words only, not while they're
+                // searched, and let go between pages (`BOOK_PAUSE`).
+                let page = {
+                    let mut doc = doc2.lock().unwrap();
+                    match loc.resolve(doc.as_mut()) {
+                        Some(location) => Some((location, doc.page_words(location))),
+                        None if wrapped || doc.failed() => break,
+                        None => {
+                            wrapped = true;
+                            loc = match search_direction {
+                                LinearDir::Forward => Step::At(0),
+                                LinearDir::Backward => Step::At(doc.end().saturating_sub(1)),
+                            };
+                            None
+                        },
+                    }
+                };
 
-                let mut doc = doc2.lock().unwrap();
-                let mut text = String::new();
-                let mut rects = BTreeMap::new();
-
-                if let Some(location) = loc.resolve(doc.as_mut()) {
+                if let Some((location, words)) = page {
                     if location == current_page && started {
                         break;
                     }
-                    let words = doc.page_words(location);
-                    {
-                        for word in &words {
-                            if !running.load(AtomicOrdering::Relaxed) {
-                                break;
-                            }
-                            if text.ends_with('\u{00AD}') {
-                                text.pop();
-                            } else if !text.ends_with('-') && !text.is_empty() {
-                                text.push_str(ws);
-                            }
-                            rects.insert(text.len(), word.rect);
-                            text += &word.text;
+                    let mut text = String::new();
+                    let mut rects = BTreeMap::new();
+                    for word in &words {
+                        if text.ends_with('\u{00AD}') {
+                            text.pop();
+                        } else if !text.ends_with('-') && !text.is_empty() {
+                            text.push_str(ws);
                         }
-                        for m in query.find_iter(&text) {
-                            if let Some((first, _)) = rects.range(..= m.start()).next_back() {
-                                let mut match_rects = Vec::new();
-                                for (_, rect) in rects.range(*first .. m.end()) {
-                                    match_rects.push(*rect);
-                                }
-                                hub2.send(Event::SearchResult(id, location, match_rects)).ok();
+                        rects.insert(text.len(), word.rect);
+                        text += &word.text;
+                    }
+                    for m in query.find_iter(&text) {
+                        if sent >= MAX_SEARCH_RESULTS {
+                            break;
+                        }
+                        if let Some((first, _)) = rects.range(..= m.start()).next_back() {
+                            let mut match_rects = Vec::new();
+                            for (_, rect) in rects.range(*first .. m.end()) {
+                                match_rects.push(*rect);
                             }
+                            hub2.send(Event::SearchResult(id, location, match_rects)).ok();
+                            sent += 1;
                         }
                     }
                     loc = match search_direction {
                         LinearDir::Forward => Step::Next(location),
                         LinearDir::Backward => Step::Previous(location),
                     };
-                } else {
-                    if wrapped || doc.failed() {
-                        break;
-                    }
-                    wrapped = true;
-                    loc = match search_direction {
-                        LinearDir::Forward => Step::At(0),
-                        LinearDir::Backward => Step::At(doc.end().saturating_sub(1)),
-                    };
                 }
 
                 started = true;
+                thread::sleep(BOOK_PAUSE);
             }
 
             running.store(false, AtomicOrdering::Relaxed);
@@ -1679,7 +1694,7 @@ impl Reader {
 
             if let Some(ref s) = self.search {
                 let results_bar = ResultsBar::new(rect, s.current_page,
-                                                  s.highlights.len(), s.results_count,
+                                                  s.highlights.len(), s.results_count, s.capped,
                                                   !s.running.load(AtomicOrdering::Relaxed));
                 self.children.insert(index, Box::new(results_bar) as Box<dyn View>);
                 let separator = Filler::new(sp_rect, BLACK);
@@ -1687,6 +1702,27 @@ impl Reader {
                 rect.absorb(&sp_rect);
                 rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
             }
+        }
+    }
+
+    /// Takes the search bar and the results bar away, and nothing else: the top bar, the
+    /// toolbar and an open sheet (Display, where the font was just changed) stay.
+    fn drop_search_bars(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
+        if let Some(ViewId::ReaderSearchInput) = self.focus {
+            self.toggle_keyboard(false, None, hub, rq, context);
+            hub.send(Event::Focus(None)).ok();
+        }
+        self.toggle_results_bar(false, rq, context);
+        if let Some(index) = locate::<SearchBar>(self) {
+            // Alone, the search bar has a line under it too; with the bars, that line is
+            // the toolbar's.
+            let last = if locate::<TopBar>(self).is_some() { index } else { index + 1 };
+            let mut rect = *self.child(index).rect();
+            for i in index - 1 ..= last {
+                rect.absorb(self.child(i).rect());
+            }
+            self.children.drain(index - 1 ..= last);
+            rq.add(RenderData::expose(rect, UpdateMode::Gui));
         }
     }
 
@@ -1845,7 +1881,8 @@ impl Reader {
                                                             self.rect.max.x,
                                                             bottom - small_height - small_thickness],
                                                       s.current_page, s.highlights.len(),
-                                                      s.results_count, !s.running.load(AtomicOrdering::Relaxed));
+                                                      s.results_count, s.capped,
+                                                      !s.running.load(AtomicOrdering::Relaxed));
                     self.children.insert(index, Box::new(results_bar) as Box<dyn View>);
                     index += 1;
 
@@ -2259,8 +2296,16 @@ impl Reader {
     /// The book's layout as its reading settings say, at the reader's size.
     // Lays the book out again with the settings in force, on the page holding where the
     // reader was.
-    fn relayout(&mut self, context: &Context) {
-        *self.resolved_toc.get_mut() = None;
+    fn relayout(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
+        // Titos: a search's matches are boxes on the pages as they were, and its pages may be
+        // no page's start any more: the search goes, its bars too. Here and now: a
+        // `Close(SearchBar)` sent through the hub stops at the app's loop, and the bars
+        // stayed, with the results of a search that was no more.
+        if let Some(s) = self.search.take() {
+            s.running.store(false, AtomicOrdering::Relaxed);
+            self.drop_search_bars(hub, rq, context);
+            hub.send(Event::Notify("Search closed: the pages changed.".to_string())).ok();
+        }
         if let Some(bl) = self.bilingual.as_mut() {
             bl.reset();
         }
@@ -2324,30 +2369,31 @@ impl Reader {
                 return;
             }
         }
-        self.relayout(context);
+        self.relayout(hub, rq, context);
         self.text.clear();
         self.clear_cache();
         self.update(Some(UpdateMode::Full), hub, rq, context);
         self.update_bottom_bar(rq);
     }
 
-    // Titos: asks the translations of the page shown and of the next one, in this order.
-    fn request_translations(&mut self, hub: &Hub, context: &Context) {
+    // Titos: asks the translations of `locations`: the page shown, then, once the prefetch
+    // thread has found it (`Event::NextPage`), the next one. Finding it here laid out the next
+    // chapter before a chapter's last page was shown.
+    fn request_translations(&mut self, locations: &[usize], hub: &Hub, context: &Context) {
         if !self.bilingual_active() {
             return;
         }
         let current = self.current_page;
-        let next = self.doc.lock().unwrap().next_page(current);
         let layout = self.layout(context);
         let Some(bl) = self.bilingual.as_mut() else { return };
         bl.margin = mm_to_px(layout.margin_width.max(4) as f32, CURRENT_DEVICE.dpi) as i32;
         bl.points = layout.font_size;
-        // The pages left behind.
+        // The pages left behind (not the one after, which may be known already).
         if bl.pages.len() > 8 {
+            let next = bl.pages.keys().copied().filter(|&l| l > current).min();
             bl.pages.retain(|&l, _| l == current || Some(l) == next);
         }
-        let candidates: Vec<usize> = [Some(current), next].into_iter().flatten().collect();
-        let (locations, blocked) = bl.wanted(&candidates, Instant::now(), context.online,
+        let (locations, blocked) = bl.wanted(locations, Instant::now(), context.online,
                                              crate::translate::settings_stamp());
         if locations.is_empty() {
             return;
@@ -2420,7 +2466,7 @@ impl Reader {
             r.font_size = Some(font_size);
         }
 
-        self.relayout(context);
+        self.relayout(hub, rq, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2438,7 +2484,7 @@ impl Reader {
             r.text_align = Some(text_align);
         }
 
-        self.relayout(context);
+        self.relayout(hub, rq, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2456,7 +2502,7 @@ impl Reader {
             r.font_family = Some(font_family.to_string());
         }
 
-        self.relayout(context);
+        self.relayout(hub, rq, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2474,7 +2520,7 @@ impl Reader {
             r.line_height = Some(line_height);
         }
 
-        self.relayout(context);
+        self.relayout(hub, rq, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2491,7 +2537,7 @@ impl Reader {
         if let Some(ref mut r) = self.info.reader {
             r.margin_width = Some(width);
         }
-        self.relayout(context);
+        self.relayout(hub, rq, context);
 
         self.text.clear();
         self.clear_cache();
@@ -2501,7 +2547,7 @@ impl Reader {
     }
 
     fn toggle_bookmark(&mut self, rq: &mut RenderQueue) {
-        let end = self.doc.lock().unwrap().next_page(self.current_page);
+        let end = self.doc.lock().unwrap().page_end(self.current_page);
         self.page_end = end;
         let here = self.bookmarks_here(end);
         let page = self.current_page;
@@ -2555,15 +2601,44 @@ impl Reader {
     }
 
     // The table of contents with its entries' positions, resolved once (see `ResolvedToc`):
-    // the header shows the chapter at each page turn, the contents list every entry.
-    fn resolved_toc(&self, doc: &mut dyn Book) -> Rc<ResolvedToc> {
-        if let Some(toc) = self.resolved_toc.borrow().as_ref() {
+    // the header shows the chapter at each page turn, the contents list every entry. The
+    // positions don't change with the layout: it's kept across font sizes and rotations.
+    fn resolved_toc(&self, doc: &mut dyn Book) -> Arc<ResolvedToc> {
+        let mut slot = self.resolved_toc.lock().unwrap();
+        if let Some(toc) = slot.as_ref() {
             return toc.clone();
         }
+        // Asked before the background thread was done (it holds the book for an entry at a
+        // time, and stops when it finds this one).
         let chapters = self.toc().unwrap_or_else(|| doc.toc());
-        let toc = Rc::new(ResolvedToc::new(doc, chapters));
-        *self.resolved_toc.borrow_mut() = Some(toc.clone());
+        let toc = Arc::new(ResolvedToc::new(doc, chapters));
+        *slot = Some(toc.clone());
         toc
+    }
+
+    // Titos: resolves the table of contents in a thread, right after the book is opened: an
+    // entry that points into a chapter (`#fragment`) has that chapter's source read, which
+    // the header's first showing or the first page turn under it did on the main thread.
+    fn resolve_toc_ahead(&self) {
+        let slot = Arc::downgrade(&self.resolved_toc);
+        let doc = self.doc.clone();
+        let chapters = self.toc();
+        thread::spawn(move || {
+            // The reader gone, its table reset, or resolved here meanwhile: no more.
+            let wanted = || slot.upgrade().is_some_and(|slot| slot.lock().unwrap().is_none());
+            let chapters = match chapters {
+                Some(chapters) => chapters,
+                None => doc.lock().unwrap().toc(),
+            };
+            let toc = ResolvedToc::with(chapters, |target| {
+                // The main thread gets the book between two entries.
+                thread::sleep(BOOK_PAUSE);
+                wanted().then(|| doc.lock().unwrap().resolve(target))
+            });
+            if let (Some(toc), Some(slot)) = (toc, slot.upgrade()) {
+                slot.lock().unwrap().get_or_insert(Arc::new(toc));
+            }
+        });
     }
 
     fn toc(&self) -> Option<Vec<Chapter>> {
@@ -2994,16 +3069,7 @@ impl Reader {
         for chunk in &self.chunks {
             if let Some(groups) = self.search.as_ref().and_then(|s| s.highlights.get(&chunk.location)) {
                 for rects in groups {
-                    let mut rect_opt: Option<Rectangle> = None;
-                    for rect in rects {
-                        let rect = (*rect * chunk.scale).to_rect() - chunk.frame.min + chunk.position;
-                        if let Some(ref mut r) = rect_opt {
-                            r.absorb(&rect);
-                        } else {
-                            rect_opt = Some(rect);
-                        }
-                    }
-                    if let Some(rect) = rect_opt {
+                    if let Some(rect) = match_rect(chunk, rects) {
                         rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
                     }
                 }
@@ -3135,6 +3201,58 @@ impl Reader {
     // The marks (bookmarks, highlights, notes) saved as soon as one changes, with the page.
     fn save_marks(&mut self, context: &mut Context) {
         self.marks_changed = false;
+        self.save_position(context);
+    }
+
+    // Titos: after each event: the page gone to counts, and a save of the position is asked
+    // for when enough of them have, or the first is old enough (`position_save_due`). Asked
+    // for, not done: the page of this very event isn't drawn yet (the render queue runs when
+    // the event is handled), and the save writes and syncs a file. `SavePosition` comes back
+    // through the main loop `SAVE_QUIET` later, with the page long on the screen.
+    fn position_seen(&mut self, hub: &Hub) {
+        let (page, turns, since) = &mut self.saved_position;
+        if *page != self.current_page {
+            *page = self.current_page;
+            *turns += 1;
+            since.get_or_insert_with(Instant::now);
+            self.last_turn = Instant::now();
+        }
+        // One on its way is enough; one that never came (another view had the events, the
+        // sleep screen) is asked for again.
+        let waiting = self.save_asked.is_some_and(|due| due.elapsed() < SAVE_QUIET);
+        if !waiting && position_save_due(*turns, since.map(|t| t.elapsed())) {
+            self.ask_save(SAVE_QUIET, hub);
+        }
+    }
+
+    fn ask_save(&mut self, after: Duration, hub: &Hub) {
+        self.save_asked = Some(Instant::now() + after);
+        let hub = hub.clone();
+        thread::spawn(move || {
+            thread::sleep(after);
+            hub.send(Event::Reading(ReadingAction::SavePosition)).ok();
+        });
+    }
+
+    // Titos: `SavePosition` is here. Pages still being turned: it waits for the reader to be
+    // left alone (the save would hold the next page back). Already saved meanwhile (a
+    // bookmark, the book closed and this is another one): nothing to do. One thread writes
+    // the reading state, this one, so this save and the one on the way out can't cross.
+    fn save_position_when_quiet(&mut self, hub: &Hub, context: &mut Context) {
+        self.save_asked = None;
+        let (_, turns, since) = self.saved_position;
+        if !position_save_due(turns, since.map(|t| t.elapsed())) {
+            return;
+        }
+        match save_wait(self.last_turn.elapsed(), turns) {
+            Some(wait) => self.ask_save(wait, hub),
+            None => self.save_position(context),
+        }
+    }
+
+    // The page read, in the book's reading state (one small file, written whole then renamed).
+    fn save_position(&mut self, context: &mut Context) {
+        self.saved_position = (self.current_page, 0, None);
         if self.ephemeral {
             return;
         }
@@ -3232,85 +3350,12 @@ impl Reader {
                 }
                 true
             },
-            Event::Gesture(GestureEvent::Arrow { dir, .. }) => {
-                match dir {
-                    Dir::West => {
-                        if self.search.is_none() {
-                            self.go_to_chapter(CycleDir::Previous, hub, rq, context);
-                        } else {
-                            self.go_to_results_page(0, hub, rq, context);
-                        }
-                    },
-                    Dir::East => {
-                        if self.search.is_none() {
-                            self.go_to_chapter(CycleDir::Next, hub, rq, context);
-                        } else {
-                            if let Some(last_page) = self.search.as_ref().unwrap().highlights.len().checked_sub(1) {
-                                self.go_to_results_page(last_page, hub, rq, context);
-                            }
-                        }
-                    },
-                    Dir::North => {
-                        self.search_direction = LinearDir::Backward;
-                        self.toggle_search_bar(true, hub, rq, context);
-                    },
-                    Dir::South => {
-                        self.search_direction = LinearDir::Forward;
-                        self.toggle_search_bar(true, hub, rq, context);
-                    },
-                }
-                true
-            },
-            Event::Gesture(GestureEvent::Corner { dir, .. }) => {
-                match dir {
-                    DiagDir::NorthWest => self.go_to_bookmark(CycleDir::Previous, hub, rq, context),
-                    DiagDir::NorthEast => self.go_to_bookmark(CycleDir::Next, hub, rq, context),
-                    DiagDir::SouthEast => match context.settings.reader.bottom_right_gesture {
-                        BottomRightGestureAction::ToggleDithered => {
-                            hub.send(Event::Select(EntryId::ToggleDithered)).ok();
-                        },
-                        BottomRightGestureAction::ToggleInverted => {
-                            hub.send(Event::Select(EntryId::ToggleInverted)).ok();
-                        },
-                    },
-                    DiagDir::SouthWest => {
-                        if context.settings.frontlight_presets.len() > 1 {
-                            if context.settings.frontlight {
-                                let lightsensor_level = if CURRENT_DEVICE.has_lightsensor() {
-                                    context.lightsensor.level().ok()
-                                } else {
-                                    None
-                                };
-                                if let Some(ref frontlight_levels) = guess_frontlight(lightsensor_level, &context.settings.frontlight_presets) {
-                                    let LightLevels { intensity, warmth } = *frontlight_levels;
-                                    context.frontlight.set_intensity(intensity);
-                                    context.frontlight.set_warmth(warmth);
-                                }
-                            }
-                        } else {
-                            hub.send(Event::ToggleFrontlight).ok();
-                        }
-                    },
-                };
-                true
-            },
-            Event::Gesture(GestureEvent::MultiCorner { dir, .. }) => {
-                match dir {
-                    DiagDir::NorthWest => self.go_to_annotation(CycleDir::Previous, hub, rq, context),
-                    DiagDir::NorthEast => self.go_to_annotation(CycleDir::Next, hub, rq, context),
-                    _ => (),
-                }
-                true
-            },
-            Event::Gesture(GestureEvent::Cross(_)) => {
-                self.quit(context);
-                hub.send(Event::Back).ok();
-                true
-            },
-            Event::Gesture(GestureEvent::Diamond(_)) => {
-                self.toggle_bars(None, hub, rq, context);
-                true
-            },
+            // A swipe with a sharp bend, or two at once (Plato's arrows, corners, cross and
+            // diamond, which jumped chapters, toggled the light, left the book… with nothing
+            // on the screen saying so): nothing here.
+            Event::Gesture(GestureEvent::Arrow { .. } | GestureEvent::Corner { .. } |
+                           GestureEvent::MultiCorner { .. } | GestureEvent::Cross(..) |
+                           GestureEvent::Diamond(..)) => true,
             // A held page-turn button: its action (Settings → Page-turn buttons), and no
             // page turn when it comes up. With no action, it turns the page as a press does.
             Event::Gesture(GestureEvent::HoldButtonShort(code, ..)) => {
@@ -3779,6 +3824,13 @@ impl Reader {
                 }
                 true
             },
+            // Laid out the same still, and the page shown still the one before it.
+            Event::NextPage(epoch, location, next) => {
+                if epoch == self.epoch && location == self.current_page {
+                    self.request_translations(&[next], hub, context);
+                }
+                true
+            },
             Event::StorePixmap(epoch, location, ref pixmap) => {
                 let pixmap = pixmap.lock().unwrap().take();
                 // Titos: rendered in another layout (font, rotation…) or for another book.
@@ -3852,7 +3904,7 @@ impl Reader {
                         r.page_names.insert(self.current_page, text.to_string());
                     }
                     // Entries of the table of contents can point to page names.
-                    *self.resolved_toc.get_mut() = None;
+                    self.resolved_toc = TocSlot::default();
                 }
                 self.toggle_keyboard(false, None, hub, rq, context);
                 true
@@ -4050,20 +4102,21 @@ impl Reader {
                 true
             },
             Event::SearchResult(id, location, ref rects) => {
-                if self.search.as_ref().is_none_or(|s| s.id != id) {
+                // Not an earlier search's, nor more than the search keeps.
+                let Some(s) = self.search.as_mut().filter(|s| s.id == id && s.results_count < MAX_SEARCH_RESULTS) else {
                     return true;
+                };
+
+                let pages_count = s.highlights.len();
+                s.highlights.entry(location).or_insert_with(Vec::new).push(rects.clone());
+                s.results_count += 1;
+                let results_count = s.results_count;
+                if results_count > 1 && location <= self.current_page && s.highlights.len() > pages_count {
+                    s.current_page += 1;
                 }
-
-                let mut results_count = 0;
-
-                if let Some(ref mut s) = self.search {
-                    let pages_count = s.highlights.len();
-                    s.highlights.entry(location).or_insert_with(Vec::new).push(rects.clone());
-                    s.results_count += 1;
-                    results_count = s.results_count;
-                    if results_count > 1 && location <= self.current_page && s.highlights.len() > pages_count {
-                        s.current_page += 1;
-                    }
+                if results_count >= MAX_SEARCH_RESULTS {
+                    s.capped = true;
+                    s.running.store(false, AtomicOrdering::Relaxed);
                 }
 
                 self.update_results_bar(rq);
@@ -4076,7 +4129,13 @@ impl Reader {
                                                   hub, rq, context);
                     self.children.push(Box::new(notif) as Box<dyn View>);
                 } else if location == self.current_page {
-                    self.update(None, hub, rq, context);
+                    // Titos: the match's box alone: the whole page was laid out for it and
+                    // drawn again, once per match on it.
+                    for chunk in self.chunks.iter().filter(|c| c.location == location) {
+                        if let Some(rect) = match_rect(chunk, rects) {
+                            rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
+                        }
+                    }
                 }
 
                 true
@@ -4305,7 +4364,7 @@ impl Reader {
                 if let Some(ref mut r) = self.info.reader {
                     r.page_names.remove(&self.current_page);
                 }
-                *self.resolved_toc.get_mut() = None;
+                self.resolved_toc = TocSlot::default();
                 true
             },
             Event::Select(EntryId::ToggleInverted) => {
@@ -4357,9 +4416,15 @@ impl Reader {
 
 impl View for Reader {
     fn handle_event(&mut self, evt: &Event, hub: &Hub, bus: &mut Bus, rq: &mut RenderQueue, context: &mut Context) -> bool {
+        if let Event::Reading(ReadingAction::SavePosition) = *evt {
+            self.save_position_when_quiet(hub, context);
+            return true;
+        }
         let handled = self.handle_event_inner(evt, hub, bus, rq, context);
         if self.marks_changed {
             self.save_marks(context);
+        } else {
+            self.position_seen(hub);
         }
         handled
     }
@@ -4419,9 +4484,9 @@ impl View for Reader {
 
                 // Titos: the words looked up in the book, underlined with gray dots.
                 if !self.vocabulary.is_empty() {
-                    if let Some(text) = self.text.get(&chunk.location) {
+                    if let (Some(text), Some(keys)) = (self.text.get(&chunk.location), self.text_keys.get(&chunk.location)) {
                         let (dot, gap) = (px(4.0), px(5.0));
-                        for word in text.iter().filter(|w| self.vocabulary.contains(&crate::vocabulary::normalize(&w.text))) {
+                        for (word, _) in text.iter().zip(keys).filter(|(_, key)| self.vocabulary.contains(*key)) {
                             let rect = (word.rect * scale).to_rect() - chunk.frame.min + chunk.position;
                             let y = rect.max.y + px(2.0);
                             let mut x = rect.min.x;
@@ -4668,7 +4733,7 @@ impl View for Reader {
 
         self.rect = rect;
 
-        self.relayout(context);
+        self.relayout(hub, rq, context);
         self.text.clear();
 
         self.clear_cache();
@@ -4726,6 +4791,44 @@ impl Drop for Reader {
             slot.put(path, settings, doc);
         }
     }
+}
+
+/// Where a search match (the boxes of its words on the page) is on the screen.
+fn match_rect(chunk: &RenderChunk, rects: &[Boundary]) -> Option<Rectangle> {
+    let mut result: Option<Rectangle> = None;
+    for rect in rects {
+        let rect = (*rect * chunk.scale).to_rect() - chunk.frame.min + chunk.position;
+        match result {
+            Some(ref mut r) => r.absorb(&rect),
+            None => result = Some(rect),
+        }
+    }
+    result
+}
+
+/// How much longer a due save waits: the last page was gone to `since_turn` ago, and the
+/// reader is to have been left alone for `SAVE_QUIET`. `None`: now, which it also is when
+/// `turns` pages have gone by unsaved and that's too many to wait any longer.
+fn save_wait(since_turn: Duration, turns: usize) -> Option<Duration> {
+    if turns >= SAVE_AT_LATEST_PAGES {
+        return None;
+    }
+    SAVE_QUIET.checked_sub(since_turn).filter(|d| !d.is_zero())
+}
+
+/// Whether the reading position is to be saved: `turns` pages gone to since it was, the first
+/// of them `elapsed` ago.
+fn position_save_due(turns: usize, elapsed: Option<Duration>) -> bool {
+    turns >= SAVE_EVERY_PAGES || (turns > 0 && elapsed.is_some_and(|e| e >= SAVE_EVERY))
+}
+
+/// The bookmarks on the page from `start` to `end`. An unknown end (the page couldn't be laid
+/// out) is no page at all, not "to the end of the book": only a bookmark at `start` itself is
+/// then on it. Toggling the bookmark removes these, so taking every later one for this page's
+/// deleted them all.
+fn bookmarks_on_page(bookmarks: &std::collections::BTreeSet<usize>, start: usize, end: Option<usize>) -> Vec<usize> {
+    let end = end.unwrap_or(0).max(start + 1);
+    bookmarks.range(start..end).copied().collect()
 }
 
 /// Where the text of the link to `uri` starts in `html` (after its tag), if it's written as is.
@@ -4806,6 +4909,43 @@ mod tests {
         }
         let refs: Vec<&Word> = words.iter().collect();
         assert_eq!(sentence_span(&refs, [3, 3], 150), Some((2, 4)));
+    }
+
+    #[test]
+    fn bookmarks_of_a_page() {
+        let bookmarks: std::collections::BTreeSet<usize> = [100, 150, 200, 900].into_iter().collect();
+        assert_eq!(bookmarks_on_page(&bookmarks, 100, Some(200)), vec![100, 150]);
+        assert_eq!(bookmarks_on_page(&bookmarks, 120, Some(200)), vec![150]);
+        // The page's end unknown: the later bookmarks aren't on it (they were all removed).
+        assert_eq!(bookmarks_on_page(&bookmarks, 100, None), vec![100]);
+        assert_eq!(bookmarks_on_page(&bookmarks, 120, None), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn position_saved_now_and_then() {
+        assert!(!position_save_due(0, None));
+        assert!(!position_save_due(1, Some(Duration::from_secs(5))));
+        assert!(position_save_due(SAVE_EVERY_PAGES, Some(Duration::from_secs(5))));
+        assert!(position_save_due(1, Some(SAVE_EVERY)));
+        // Nothing read since: nothing to write, however long ago.
+        assert!(!position_save_due(0, Some(SAVE_EVERY * 10)));
+        // A due save waits for the reader to be left alone, by what's missing of the quiet.
+        assert_eq!(save_wait(Duration::ZERO, 8), Some(SAVE_QUIET));
+        assert_eq!(save_wait(Duration::from_millis(500), 8), Some(SAVE_QUIET - Duration::from_millis(500)));
+        assert_eq!(save_wait(SAVE_QUIET, 8), None);
+        assert_eq!(save_wait(SAVE_QUIET * 3, 8), None);
+        // Leafing through the book without a pause: not for ever.
+        assert_eq!(save_wait(Duration::ZERO, SAVE_AT_LATEST_PAGES), None);
+    }
+
+    #[test]
+    fn a_page_is_asked_unless_wifi_is_off_on_purpose() {
+        // Off in the settings: not woken.
+        assert!(wifi_off(false, false));
+        // On, but idled off (not online): the request's thread wakes it.
+        assert!(!wifi_off(true, false));
+        assert!(!wifi_off(true, true));
+        assert!(!wifi_off(false, true));
     }
 
     #[test]

@@ -236,15 +236,6 @@ impl CalendarApp {
         })
     }
 
-    /// Puts `event`'s id back as it was (`old`, or not there) after a save failed: what's on
-    /// screen stays what's in the file.
-    fn undo_upsert(&mut self, id: &str, old: Option<Event>) {
-        match old {
-            Some(old) => self.store.upsert(old),
-            None => self.store.delete(id),
-        }
-    }
-
     fn regions(&self) -> Regions {
         let r = self.rect;
         let status = r.min.y + px(STATUS_BAR_HEIGHT);
@@ -292,9 +283,17 @@ impl CalendarApp {
         }
     }
 
+    /// The calendar's file can't be read: said for as long as it is, the month looks empty.
+    fn header_subtitle(&self) -> &'static str {
+        match &self.screen {
+            Screen::Month if self.store.unreadable().is_some() => "Can't be read",
+            _ => "",
+        }
+    }
+
     fn header(&self) -> Header<'static> {
         let (lead, _, items) = self.header_items();
-        Header::new(self.header_title()).lead(lead).items(items.into_iter().map(|i| i.0)).pressed(self.header_pressed)
+        Header::new(self.header_title()).subtitle(self.header_subtitle()).lead(lead).items(items.into_iter().map(|i| i.0)).pressed(self.header_pressed)
     }
 
     fn header_action(&self, hit: HeaderHit) -> Action {
@@ -483,7 +482,7 @@ impl CalendarApp {
                     let id = event.id.clone();
                     self.store.upsert(event);
                     if !self.save_store() {
-                        self.undo_upsert(&id, old);
+                        self.store.restore(&id, old);
                         self.screen = Screen::Edit(es);
                         return;
                     }
@@ -684,9 +683,7 @@ impl CalendarApp {
                     let old = self.store.get(&es.event.id).cloned();
                     self.store.delete(&es.event.id);
                     if !self.save_store() {
-                        if let Some(old) = old {
-                            self.store.upsert(old);
-                        }
+                        self.store.restore(&es.event.id, old);
                         self.screen = Screen::Edit(es);
                     }
                 }
@@ -1073,6 +1070,12 @@ impl CalendarApp {
         let occurrences = self.store.on_day(self.selected);
         if occurrences.is_empty() {
             let r = rect![agenda.min.x + m, title.max.y, agenda.max.x - m, title.max.y + px(AGENDA_ROW)];
+            if self.store.unreadable().is_some() {
+                draw_label(fb, fonts, &bold(62), "Your events can't be read, so none are shown.", &r, r.min.x, BLACK);
+                let r = rect![r.min.x, r.min.y + px(60.0), r.max.x, r.max.y + px(60.0)];
+                draw_label(fb, fonts, &sans(62), "They are still in their file: nothing was erased.", &r, r.min.x, GRAY06);
+                return;
+            }
             draw_label(fb, fonts, &sans(62), "Nothing planned — tap the day again to add.", &r, r.min.x, GRAY07);
             return;
         }
@@ -1465,9 +1468,15 @@ impl ui::app::App for CalendarApp {
             let mut event = es.event.clone();
             event.summary = es.title.text.trim().to_string();
             event.description = es.notes.text.trim().to_string();
-            if !event.summary.is_empty() && self.store.get(&event.id).is_none_or(|old| *old != event) {
+            let old = self.store.get(&event.id).cloned();
+            if !event.summary.is_empty() && old.as_ref().is_none_or(|old| *old != event) {
+                let id = event.id.clone();
                 self.store.upsert(event);
                 saved = self.save_store();
+                // Still only in the editor, for Back to save after a sleep.
+                if !saved {
+                    self.store.restore(&id, old);
+                }
             }
         }
         // Saved by a sleep: no longer new, the bin is there to take it out again.
@@ -1496,5 +1505,83 @@ mod tests {
         assert_eq!(reminder_label(Some(1440), true), "1 day before");
         let d = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
         assert_eq!(day_title(d, d), "Saturday 12 December · Today");
+    }
+
+    /// The app on a folder of its own, headless.
+    fn bench(name: &str) -> (PathBuf, CalendarApp, Context, std::sync::mpsc::Receiver<UiEvent>) {
+        static ASSETS: std::sync::Once = std::sync::Once::new();
+        ASSETS.call_once(|| std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")).unwrap());
+        let dir = std::env::temp_dir().join(format!("titos-calendar-app-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (w, h) = ui::device::CURRENT_DEVICE.dims;
+        let context = ui::app::build_context(Box::new(ui::framebuffer::Pixmap::new(w, h, 1)),
+                                             Box::new(ui::battery::FakeBattery::new())).unwrap();
+        let (hub, rx) = std::sync::mpsc::channel();
+        let app = CalendarApp::new(Store::open_or_keep(&dir.join("calendar.json")), context.fb.rect(), &hub);
+        (dir, app, context, rx)
+    }
+
+    /// The calendar's folder takes no new file (as when the partition is full), or does again.
+    fn full(dir: &std::path::Path, full: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(if full { 0o555 } else { 0o755 })).unwrap();
+    }
+
+    #[test]
+    fn an_event_a_sleep_couldnt_save_is_saved_by_back() {
+        use ui::app::App;
+        let (dir, mut app, _context, rx) = bench("sleep");
+        let mut rq = RenderQueue::new();
+        app.new_event(app.selected, &mut rq);
+        app.edit_mut().unwrap().title = TextField::new("Dentist");
+        full(&dir, true);
+        app.on_sleep();
+        assert_eq!(rx.try_iter().count(), 1, "said");
+        assert_eq!(app.store.events().count(), 0, "nothing in the calendar that isn't in its file");
+        // Still full: the editor stays, with the event.
+        app.close_editor(&mut rq);
+        assert!(matches!(app.screen, Screen::Edit(_)));
+        full(&dir, false);
+        app.close_editor(&mut rq);
+        assert!(matches!(app.screen, Screen::Month));
+        let saved = Store::open(&dir.join("calendar.json")).unwrap();
+        assert_eq!(saved.events().map(|e| e.summary.as_str()).collect::<Vec<_>>(), ["Dentist"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_calendar_is_not_shown_as_an_empty_one() {
+        let (dir, app, _context, _rx) = bench("unreadable");
+        assert_eq!(app.header().subtitle, "");
+        let path = dir.join("calendar.json");
+        fs::write(&path, b"{ not json").unwrap();
+        let (hub, _rx) = std::sync::mpsc::channel();
+        let app = CalendarApp::new(Store::open_or_keep(&path), app.rect, &hub);
+        assert_eq!(app.header().subtitle, "Can't be read");
+        assert!(!app.save_store());
+        assert_eq!(fs::read(&path).unwrap(), b"{ not json");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_that_cant_be_saved_leaves_the_event_as_it_was() {
+        use ui::app::App;
+        let (dir, mut app, mut context, _rx) = bench("undo");
+        let mut rq = RenderQueue::new();
+        let mut event = Event::new(LOCAL, "Dentist", EventTime::day(app.today), EventTime::day(app.today));
+        event.sequence = 2;
+        app.store.file.events.push(event.clone());
+        app.open_editor(event.clone(), false, &mut rq);
+        app.edit_mut().unwrap().title = TextField::new("Doctor");
+        full(&dir, true);
+        app.on_sleep();
+        assert_eq!(app.store.file.events, [event.clone()]);
+        app.close_editor(&mut rq);
+        assert_eq!(app.store.file.events, [event.clone()]);
+        app.do_action(Action::ConfirmDelete, Rectangle::default(), &mut rq, &mut context);
+        assert_eq!(app.store.file.events, [event]);
+        full(&dir, false);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

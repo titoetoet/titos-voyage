@@ -13,7 +13,7 @@ const SPEC: AppSpec = AppSpec { id: "calendar", name: "Calendar", userstore: Use
 fn main() -> Result<(), Error> {
     app::run_emulator(&SPEC, |context, hub| {
         let path = default_path();
-        let store = Store::open(&path)?;
+        let store = Store::open_or_keep(&path);
         let mut app = CalendarApp::new(store, context.fb.rect(), hub);
         if let Some(day) = date_arg() {
             app.select(day);

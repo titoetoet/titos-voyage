@@ -17,8 +17,9 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Error, Context, format_err};
 use dom_query::{Document, NodeRef};
 use url::Url;
-use crate::feeds::{self, decode_text, escape};
+use crate::feeds::{self, decode_text, escape, MAX_PAGE_SIZE};
 use ui::adblock::Engine;
+use ui::net::{Fetched, FetchError};
 
 /// `<meta name="titos-url" content="…">`: the original address of a page made here.
 pub const URL_META: &str = "titos-url";
@@ -32,8 +33,9 @@ const MAX_ASSETS: usize = 40;
 const MAX_ASSET_SIZE: u64 = 2 << 20;
 /// The files of a page, at most (the page itself apart).
 const MAX_ASSETS_SIZE: u64 = 8 << 20;
-/// A larger page is refused.
-const MAX_PAGE_SIZE: u64 = 5 << 20;
+/// The files being downloaded, at most: past that the rest is left out, before they fill
+/// `/var/tmp` (some are kept out of `MAX_ASSETS_SIZE`, so more than that is downloaded).
+const MAX_DOWNLOADS_SIZE: u64 = 2 * MAX_ASSETS_SIZE;
 /// Downloads at once.
 const THREADS: usize = 6;
 /// Pages kept in the cache, and their size: `/var/tmp` is in memory on the Kindle (64 MB for all
@@ -97,11 +99,8 @@ pub fn fetch_page(url: &str) -> Result<PathBuf, Error> {
 
 fn save_page(link: &str, dir: &Path) -> Result<PathBuf, Error> {
     let started = Instant::now();
-    let raw = dir.join("page.raw");
-    let (url, kind) = curl(link, &raw, 30, MAX_PAGE_SIZE)?;
+    let Fetched { body: bytes, url, kind } = curl(link, 30, MAX_PAGE_SIZE)?;
     let fetched = started.elapsed();
-    let bytes = fs::read(&raw)?;
-    fs::remove_file(&raw).ok();
     let html = if kind.starts_with("image/") {
         // A picture: shown in a page of its own.
         let name = format!("picture.{}", picture_extension(&bytes).ok_or_else(|| format_err!("unsupported picture"))?);
@@ -144,7 +143,7 @@ fn save_page(link: &str, dir: &Path) -> Result<PathBuf, Error> {
 /// styled like `feeds::article_html`'s, with the `URL_META` meta. Blocking.
 pub fn reader_page(url: &str) -> Result<String, Error> {
     let link = feeds::resolve_link(url)?;
-    let html = decode_text(&feeds::download(&link, 25)?);
+    let html = decode_text(&feeds::download(&link, 25, MAX_PAGE_SIZE)?);
     let body = crate::readable::article(&html, &link).ok_or_else(|| format_err!("no article found in the page"))?;
     let doc = Document::from(html.as_str());
     let title = doc.select("meta[property=\"og:title\"]").attr("content")
@@ -770,7 +769,8 @@ fn download_assets(assets: &[String], dir: &Path, first: usize, budget: u64, use
     let jobs: Vec<(String, PathBuf)> = assets.iter().enumerate()
         .map(|(i, url)| (url.clone(), dir.join(format!("{}.tmp", first + i))))
         .collect();
-    let kinds = match curl_all(&jobs, 30, MAX_ASSET_SIZE) {
+    ui::net::ensure_online(ui::net::WAIT);
+    let kinds = match curl_all(&jobs, 30, MAX_ASSET_SIZE, MAX_DOWNLOADS_SIZE) {
         Ok(kinds) => kinds,
         Err(e) => {
             eprintln!("Can't download the files of the page: {:#}.", e);
@@ -839,33 +839,26 @@ fn picture_extension(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Downloads `url` into `path` with curl, following redirects. Returns the URL it came from
-/// in the end and its content type.
-fn curl(url: &str, path: &Path, max_time: u32, max_size: u64) -> Result<(String, String), Error> {
-    let output = Command::new("curl")
-        .args(["-fsSL", "--compressed", "--max-redirs", "8"])
-        .args(["-m", &max_time.to_string(), "--connect-timeout", "10"])
-        .args(["--max-filesize", &max_size.to_string()])
-        .args(["-A", USER_AGENT, "-H", MOBILE_HINT, "-o"]).arg(path)
-        .args(["-w", "%{url_effective}\n%{content_type}"])
-        .arg("--").arg(url)
-        .output().context("can't run curl")?;
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let message = message.strip_prefix("curl: ").unwrap_or(&message).to_string();
-        return Err(format_err!("{}", if message.is_empty() { format!("curl failed ({})", output.status) } else { message }));
-    }
-    let info = String::from_utf8_lossy(&output.stdout);
-    let mut lines = info.lines();
-    let effective = lines.next().filter(|u| !u.is_empty()).unwrap_or(url).to_string();
-    let kind = lines.next().unwrap_or("").trim().to_ascii_lowercase();
-    Ok((effective, kind))
+/// Downloads the page at `url` with curl, following redirects.
+fn curl(url: &str, max_time: u32, max_size: u64) -> Result<Fetched, Error> {
+    // Wi-Fi may have been turned off to save the battery (`ui::net`). Tried all the same when it
+    // doesn't come back: the error is then that there's no connection.
+    let online = ui::net::ensure_online(ui::net::WAIT);
+    let mut command = Command::new("curl");
+    command.args(["--max-redirs", "8", "-m", &max_time.to_string(), "--connect-timeout", "10"])
+           .args(["-A", USER_AGENT, "-H", MOBILE_HINT]);
+    ui::net::fetch(&mut command, url, max_size).map_err(|e| match e {
+        FetchError::TooLarge => format_err!("over {} MB", max_size >> 20),
+        FetchError::Failed(_) if !online => format_err!("no connection"),
+        FetchError::Failed(message) => format_err!("{}", message),
+    })
 }
 
 /// Downloads each URL of `jobs` into its path with one curl, `THREADS` at once, following
-/// redirects; a file that fails is left out. Returns the content types of those downloaded,
+/// redirects; a file that fails is left out, one over `max_size` too, and those
+/// not done when they are over `max_total` together are given up. Returns the content types of those downloaded,
 /// by their index in `jobs`.
-fn curl_all(jobs: &[(String, PathBuf)], max_time: u32, max_size: u64) -> Result<HashMap<usize, String>, Error> {
+fn curl_all(jobs: &[(String, PathBuf)], max_time: u32, max_size: u64, max_total: u64) -> Result<HashMap<usize, String>, Error> {
     use std::io::Write;
     // The URLs and paths as a config read from stdin: no limit on the command line's length,
     // no quoting of what's in them.
@@ -874,23 +867,39 @@ fn curl_all(jobs: &[(String, PathBuf)], max_time: u32, max_size: u64) -> Result<
     for (url, path) in jobs {
         config.push_str(&format!("url = {}\noutput = {}\n", quote(url), quote(&path.to_string_lossy())));
     }
-    let mut child = Command::new("curl")
-        .args(["-fsSL", "--compressed", "--max-redirs", "8", "--parallel", "--parallel-max", &THREADS.to_string()])
+    // `--max-filesize` alone knows neither a size the server doesn't say, nor the inflated one.
+    let mut child = ui::net::die_with_us(ui::net::limit_file_size(&mut Command::new("curl"), max_size + 1))
+        .args(["-fsSL", "--compressed", "--max-redirs", "8", "--proto", "=https,http", "--parallel", "--parallel-max", &THREADS.to_string()])
         .args(["-m", &max_time.to_string(), "--connect-timeout", "10"])
         .args(["--max-filesize", &max_size.to_string(), "-A", USER_AGENT, "-H", MOBILE_HINT])
-        .args(["-w", "%{http_code}\t%{content_type}\t%{filename_effective}\n", "-K", "-"])
+        .args(["-w", "%{http_code}\t%{exitcode}\t%{content_type}\t%{filename_effective}\n", "-K", "-"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn().context("can't run curl")?;
     child.stdin.take().map(|mut stdin| stdin.write_all(config.as_bytes()));
+    // A line per file, 150 or so in all: they fit in the pipe.
+    while child.try_wait().context("can't run curl")?.is_none() {
+        let total: u64 = jobs.iter().filter_map(|(_, path)| fs::metadata(path).ok()).map(|m| m.len()).sum();
+        if total > max_total {
+            eprintln!("The files of the page are over {} MB: the rest is left out.", max_total >> 20);
+            child.kill().ok();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let output = child.wait_with_output().context("can't run curl")?;
     let index: HashMap<String, usize> = jobs.iter().enumerate()
         .map(|(i, (_, path))| (path.to_string_lossy().into_owned(), i)).collect();
     let mut kinds = HashMap::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let mut fields = line.splitn(3, '\t');
-        let (Some(code), Some(kind), Some(file)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        let mut fields = line.splitn(4, '\t');
+        let (Some(code), Some(exit), Some(kind), Some(file)) = (fields.next(), fields.next(), fields.next(), fields.next())
+            else { continue };
+        // Too large, by what curl counted (63) or by the limit on its files (23): cut short.
+        if exit == "63" || exit == "23" {
+            continue;
+        }
         let Some(&i) = index.get(file) else { continue };
         if code.starts_with('2') && jobs[i].1.exists() {
             kinds.insert(i, kind.trim().to_ascii_lowercase());
@@ -950,6 +959,47 @@ mod tests {
         assert_eq!(resolve(base, "ftp://x.org/f"), None);
         assert_eq!(resolve("not a url", "https://x.org/").as_deref(), Some("https://x.org/"));
         assert_eq!(resolve("not a url", "rel.html"), None);
+    }
+
+    /// curl against a server that never says a size: the caps hold.
+    #[test]
+    fn downloads_are_capped() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || for stream in listener.incoming() {
+            std::thread::spawn(move || {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let n = stream.read(&mut request).unwrap_or(0);
+                // `/1000`: that many bytes; `/endless`: as many as are taken.
+                let request = String::from_utf8_lossy(&request[..n]).into_owned();
+                let size = request.split(['/', ' ']).nth(2).and_then(|s| s.parse().ok()).unwrap_or(u64::MAX);
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: Text/HTML\r\nConnection: close\r\n\r\n").ok();
+                std::io::copy(&mut std::io::repeat(b'a').take(size), &mut stream).ok();
+            });
+        });
+        let get = |path: &str| ui::net::fetch(Command::new("curl").args(["-m", "10"]), &format!("{}/{}", base, path), 2000);
+        let page = get("1000").ok().unwrap();
+        assert_eq!((page.body.len(), page.url, page.kind.as_str()), (1000, format!("{}/1000", base), "text/html"));
+        assert!(matches!(get("endless"), Err(FetchError::TooLarge)));
+
+        let dir = std::env::temp_dir().join(format!("titos-web-caps-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let jobs = |paths: &[&str]| -> Vec<(String, PathBuf)> {
+            paths.iter().enumerate().map(|(i, p)| (format!("{}/{}", base, p), dir.join(format!("{}.tmp", i)))).collect()
+        };
+        let size = |i: usize| fs::metadata(dir.join(format!("{}.tmp", i))).map_or(0, |m| m.len());
+        // One too large is left out, cut at the limit; the others are whole.
+        let kinds = curl_all(&jobs(&["1000", "endless", "1500"]), 10, 2000, 1 << 20).unwrap();
+        assert!(kinds.contains_key(&0) && kinds.contains_key(&2));
+        assert_eq!((size(0), size(2)), (1000, 1500));
+        assert!(size(1) <= 2001 && !kinds.contains_key(&1));
+        // Too much together: given up long before the time is out.
+        let started = Instant::now();
+        curl_all(&jobs(&["endless", "endless"]), 30, 1 << 40, 1 << 20).unwrap();
+        assert!(started.elapsed().as_secs() < 15);
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

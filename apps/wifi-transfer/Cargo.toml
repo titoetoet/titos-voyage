@@ -23,3 +23,5 @@ emulator = ["ui/emulator"]
 
 [dependencies]
 ui = { path = "../../crates/ui" }
+# The free space (statvfs).
+nix = { version = "0.30.1", features = ["fs"] }

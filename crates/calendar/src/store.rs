@@ -193,6 +193,19 @@ impl Store {
         }
     }
 
+    /// Takes back an `upsert` or a `delete` that couldn't be saved: the event `id` is `old`
+    /// again, or not there. Not a change: `updated`, `sequence` and `dirty` stay `old`'s, a
+    /// sync has nothing new to send.
+    pub fn restore(&mut self, id: &str, old: Option<Event>) {
+        let at = self.file.events.iter().position(|e| e.id == id);
+        match (at, old) {
+            (Some(i), Some(old)) => self.file.events[i] = old,
+            (Some(i), None) => { self.file.events.remove(i); },
+            (None, Some(old)) => self.file.events.push(old),
+            (None, None) => (),
+        }
+    }
+
     /// The reminder of a note (`notes:<file name>`), if it has one.
     pub fn by_source(&self, url: &str) -> Option<&Event> {
         self.events().find(|e| e.source.as_ref().is_some_and(|s| s.url == url))
@@ -272,5 +285,28 @@ mod tests {
         assert!(back.get(&synced_id).is_none());
         assert!(back.on_day(d(2026, 12, 12)).is_empty());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn restore_is_not_a_change() {
+        let mut store = Store::empty(Path::new("calendar.json"));
+        let mut e = Event::new(LOCAL, "A", EventTime::day(d(2026, 12, 12)), EventTime::day(d(2026, 12, 13)));
+        // As a sync left it.
+        e.remote = Some(Remote { provider: "google".into(), id: "x".into(), etag: "1".into(), synced: Utc::now() });
+        e.sequence = 3;
+        store.file.events.push(e.clone());
+        let mut changed = e.clone();
+        changed.summary = "B".into();
+        store.upsert(changed);
+        store.restore(&e.id, Some(e.clone()));
+        assert_eq!(store.file.events, [e.clone()]);
+        store.delete(&e.id);
+        store.restore(&e.id, Some(e.clone()));
+        assert_eq!(store.file.events, [e.clone()]);
+        // One that wasn't there goes, without a trace.
+        store.restore(&e.id, None);
+        assert!(store.file.events.is_empty());
+        store.restore(&e.id, Some(e.clone()));
+        assert_eq!(store.file.events, [e]);
     }
 }

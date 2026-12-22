@@ -9,9 +9,35 @@ Calendar…, `/var/local/<app>`), một phiên bản chung. Nhiều máy: §10.
 **Phát hành** (trên PC):
 
 ```sh
-TITOS_RELEASE_NOTES="Một dòng cho người dùng." mise run titos:release   # dist, smoke, apps:dist, tar.gz, ký, latest.json
+TITOS_RELEASE_NOTES="Một dòng cho người dùng." mise run titos:release   # titos:gate, dist, apps:dist, tar.gz, ký, latest.json
+MISE_ENV=koa2 mise run titos:release   # thêm gói Oasis 2 / Voyage vào cùng bản
 mise run titos:publish   # GitHub Releases của titoetoet/titos-voyage (TITOS_RELEASE_DEST trong mise.toml; hoặc host:/srv/titos/)
 ```
+
+Hoặc Actions → Release → Run workflow (`.github/workflows/release.yml`): cùng các bước, chia thành job
+`build` (test, build, đóng gói; không có khóa, không có quyền ghi) và job `publish` (chỉ minisign và
+gh, trong Environment `release`: bấm Approve **sau** khi build và test xong).
+
+- **Chặn phát hành nhầm** (2026-12-22): `titos:release` từ chối khi HEAD không phải `origin/main` vừa
+  fetch (`deploy/release-guard.sh`; `TITOS_RELEASE_DIRTY=1` để thử, và gói thử thì `titos:publish`
+  không đưa lên GitHub). `titos:publish` đọc `latest.json` đang phát hành và từ chối nếu build không
+  **cao hơn**, hoặc khi không đọc được (`TITOS_PUBLISH_FIRST=1` cho lần đầu ở một chỗ mới;
+  `TITOS_PUBLISHED_MANIFEST` = đường dẫn hay URL khác để đọc). Build thấp hơn mà thành "latest" thì mọi
+  Kindle im lặng báo đã là bản mới nhất.
+- **`titos:gate`**, phải qua trước khi đóng gói: lint (shellcheck, actionlint), `titos:test` (có
+  `tools/test-titos-sh.sh`), `apps:test`, `installer:test`, `release:test` (các script ở mục này, không
+  cần mạng hay khóa thật), `titos:smoke`. `dist.sh` và `app-dist.sh` còn chạy `sh -n` mọi script sẽ lên
+  máy (`deploy/check-scripts.sh`).
+- **`target/` của chính checkout này**: các script build/đóng gói (`deploy/target.sh`: `build.sh`,
+  `dist.sh`, `app-dist.sh`, `titos-package.sh`) lấy binary từ `<repo>/target` và từ chối khi
+  `CARGO_TARGET_DIR` (hay `CARGO_BUILD_TARGET_DIR`) được đặt, hoặc khi `target` là symlink: cargo sẽ
+  build ở chỗ khác và gói nhận binary cũ, hoặc binary của một worktree khác. Bỏ biến đó / xóa link.
+- `titos:release` chạy gate, rồi build, rồi đóng gói **lần lượt** (smoke hỏng khi bản build chéo chạy bên
+  cạnh). Tag của bản phát hành đặt vào đúng commit đã build (`commit` trong `titos-….json`), không phải
+  đầu `main` lúc đăng. `titos:deploy` (`deploy/titos-deploy.sh`) mở lại Titos dù bước nào hỏng.
+- **Đồ tải về** (thư viện dựng sẵn của Plato, nguồn FreeType/HarfBuzz/MuPDF, bộ cài mise, minisign) có
+  sha256 ghi trong script dùng nó, kiểm tra cả khi lấy từ cache (`deploy/fetch.sh`). Action ghim theo
+  commit, công cụ trong `mise.toml` theo phiên bản đầy đủ.
 
 - Khóa ký: bí mật `~/.config/titos/titos-update.key` (`TITOS_SIGN_KEY` trong `mise.toml`, ngoài
   repo), công khai `deploy/titos-update.pub` (nhúng vào Titos lúc build). Khóa tạo không có mật khẩu;
@@ -20,13 +46,16 @@ mise run titos:publish   # GitHub Releases của titoetoet/titos-voyage (TITOS_R
 - Version: `version` trong `apps/home/Cargo.toml`, build = 1574 + `git rev-list --count HEAD` (lịch sử gộp thành một commit sau bản b1574), commit
   (`-dirty` nếu cây chưa commit; `titos:release` từ chối trừ khi `TITOS_RELEASE_DIRTY=1`). Ghi trong
   `dist/VERSION` và nhúng vào binary (`apps/home/src/version.rs`, About hiện nó).
+- `titos:release` = `deploy/titos-package.sh` (tarball + `titos-….json` mô tả nó, không cần khóa;
+  `mise run titos:package`) rồi `deploy/titos-sign.sh` (kiểm tra gói đúng là file đã đóng, ký, thử lại
+  chữ ký với `deploy/titos-update.pub`, viết manifest).
 - `target/titos-release/`: `titos-<ver>-b<build>-oasis3.tar.gz`, `.minisig` (trusted comment
   `titos oasis3 <build> <version>`), `latest.json` (hoặc `beta.json` với
   `TITOS_RELEASE_CHANNEL=beta`; kênh beta chỉ với server riêng). Manifest có thêm `unpacked` (KB khi
   giải nén trên ext3).
 - **Gói gộp**: tarball có `titos/` (dist của Titos, có `VERSION`) và một thư mục cho mỗi app của
   `apps/multicall` (`settings/`, `notes/`…, từ `apps/<app>/dist`, `mise run apps:dist`).
-  `titos-release.sh` từ chối dist app cũ hơn dist của Titos. File giống nhau giữa các thư mục (font,
+  `titos-package.sh` từ chối dist của commit khác HEAD và dist app cũ hơn dist của Titos. File giống nhau giữa các thư mục (font,
   thư viện, binary `titos-apps` chung) là hard link trong tarball (`deploy/release-link.py`), nên
   gói chỉ lớn hơn vài MB và giải nén trên Kindle chỉ tốn một lần. Việc `app-deploy.sh` làm từ PC
   cho mỗi app nằm trong `titos/scripts/`: `app-conf/<app>.conf` (CLEANUP, KPM), `kpm/<app>.sh`,
@@ -47,7 +76,7 @@ version 378 → 377 (~2 s); bản 379 cố tình crash (`titos` là script `exit
 377 (~4 s), build 379 vào `skip_build`. **Gói gộp** (Titos + 9 app, 30 MB, 55 MB giải nén): 378 → 380
 qua Settings (tải ~20 s, cài ~53 s: phần lớn là so từng file để hard link `.prev`), Previous version
 380 → 378 cả 10 thư mục (~7 s, lại 96 MB trống); bản 381 crash ⇒ tự về 378 cả 10 thư mục (~5 s). Bản thử: `TITOS_BUILD=N apps/home/dist.sh`, rồi
-`TITOS_RELEASE_OUT=… mise run --skip-deps titos:release` (`TITOS_RELEASE_DIST` cho một dist sửa tay).
+`TITOS_RELEASE_DIRTY=1 TITOS_RELEASE_OUT=… mise x -- deploy/titos-release.sh` (`TITOS_RELEASE_DIST` cho một dist sửa tay).
 
 Khác với thiết kế bên dưới:
 
@@ -65,14 +94,18 @@ Khác với thiết kế bên dưới:
   Titos. Khởi động, `titos.sh` khôi phục `.deploy-items` của Titos và của mọi thư mục bên cạnh.
 - Rescue: lựa chọn **Previous version** có mã 14 (13 đã là Amazon UI).
 - Kiểm tra lại chữ ký ngay trước khi cài (file nằm trên `/mnt/us`, PC ghi được).
+  Chữ ký được giữ cùng bản đã tải, nên bước này chỉ đọc đĩa (trong thread nền), không cần mạng.
+- Mở một app là Titos thoát: bản đang tải hoặc đã tải xong được ghi vào `update-state.json`
+  (`pending`). `curl` chết theo Titos; Titos mở lại thì tải tiếp khi có Wi-Fi, hoặc báo (tối đa mỗi
+  ngày một lần) là bản đó sẵn sàng cài.
 - `/tmp/titos_update_result` cho Titos biết kết quả (`updated`, `update-failed`,
   `rolled-back VERSION BUILD COMMIT`); build bị trả lại được ghi vào `update-state.json` và kiểm
   tra hằng ngày bỏ qua nó.
 
 Code: `apps/home/src/update.rs`, `version.rs`; `system/titos.sh` (`install_update`, `roll_back`,
 khôi phục `.deploy-items` lúc khởi động); `deploy/kindle-install.sh` (`KINDLE_INSTALL_STAGE`,
-`_KEEP`, `_NEED`); `system/scripts/rollback.sh`, `post-update.sh`; `deploy/titos-release.sh`,
-`titos-publish.sh`, `release-link.py`; `system/scripts/install-update.sh`; `apps/rescue`. Test:
+`_KEEP`, `_NEED`); `system/scripts/rollback.sh`, `post-update.sh`; `deploy/titos-release.sh`
+(`titos-package.sh`, `titos-sign.sh`), `release-guard.sh`, `titos-publish.sh`, `release-link.py`; `system/scripts/install-update.sh`; `apps/rescue`. Test:
 `mise run titos:test-sh` (9 tình huống cập nhật, 3 với một app),
 `cargo test -p titos update::`.
 
@@ -120,7 +153,7 @@ Titos (lock nằm trong process `kindle-install.sh`, tự đóng khi nó thoát)
 
 ## 3. Phát hành (`mise run titos:release`)
 
-1. `titos:dist`, `titos:smoke` (như `titos:deploy`).
+1. `titos:gate` (§0), `titos:dist`, `apps:dist`.
 2. Version: `TITOS_VERSION` (vd. `0.4.0`) cộng số build tăng dần `TITOS_BUILD` (vd. `git rev-list
    --count HEAD`). So sánh trên máy **chỉ dùng `build`** (một số nguyên), `version` để hiển thị.
    Nhúng vào binary lúc build (`env!`), và ghi `dist/VERSION` (`<version> <build> <git sha>`) cho
@@ -232,6 +265,12 @@ file mới thì `ln -f` sang file mới (cùng cách `kindle-dedupe.sh`). Font, 
 đổi ⇒ `.prev` thật sự chỉ tốn ~27 MB (`titos` + `titos-rescue`). Không đủ chỗ cho `.prev` ⇒ vẫn cài,
 không giữ bản cũ, ghi vào log (rollback tự động khi đó không có, chỉ còn rescue screen).
 
+(2026-12-22) `install-update.sh`: còn đủ chỗ mà không cần xoá `.prev` thì giải nén **trước**, giải nén
+xong mới xoá `.prev` cũ (gói hỏng ⇒ vẫn còn bản để quay lại). Chỉ khi thiếu chỗ mới tính tới `.prev`,
+và chỉ tính những file mà **mọi** hard link đều nằm trong `.prev` (`stat -c %h`, như `prev_kb` trong
+`update.rs`): `du -sk` đếm cả file hard link sang bản đang chạy, xoá chúng không giải phóng gì, nên
+trước đây máy gần đầy vẫn qua kiểm tra, mất `.prev` rồi giải nén thất bại.
+
 Cuối cùng chạy `kindle-dedupe.sh` như sau mỗi deploy (nó đi kèm trong `dist/scripts/`).
 
 **Chỗ đặt bản giải nén tạm**: `kindle-install.sh` giải nén vào `/var/tmp` (tmpfs), có thể không đủ
@@ -250,6 +289,17 @@ thi, symlink).
   `kindle-install.sh`), xóa `.update-pending`, ghi `/tmp/titos_update_result` = `rolled-back <ver>`,
   `exec sh ./titos.sh`. Titos cũ đọc cờ đó và báo "Bản 0.4.0 lỗi, đã quay lại 0.3.9", và **bỏ qua
   build đó** khi kiểm tra cập nhật (lưu `skip_build`).
+- (2026-12-22) Không chỉ crash nhanh: mỗi lần mở bản chưa xác nhận được đếm **trước khi mở** trong
+  `.update-starts` (`SỐ VERSION`, nằm trên `/var/local` nên còn sau khi tắt nguồn). Lần mở không tới
+  được khung hình đầu vì crash, vì treo (`titos.sh` tự `kill -9` khi `.update-pending` vẫn còn và
+  Titos **im lặng** `CONFIRM_WAIT` = 180 s, hoặc đã chạy `CONFIRM_MAX` = 900 s: Titos ghi
+  `/tmp/titos_starting` giữa các bước chậm lúc mở — sau khi dựng context, sau khi bật Wi-Fi,
+  `update::still_starting` — nên một lần mở chỉ lâu không bị coi là treo; import sách vừa chép qua USB
+  chạy ở luồng riêng sau khung hình đầu, không tính vào), hay vì người dùng giữ nút nguồn, đều tính; tới lần thứ 2 thì trả bản cũ,
+  kể cả ngay lúc `titos.sh` khởi động sau khi máy bật lại. Lần mở mà Titos tự thoát (USB drive, app,
+  "Stale file handle" của Paperwhite) không tính. Bản đã xác nhận mà vẫn crash: màn hình cứu hộ sau
+  3 lần chạy liên tiếp crash trong vòng 120 s kể từ lúc mở (trước đây "3 lần trong 60 s", nên bản
+  crash 25 s sau mỗi lần mở không bao giờ tới màn hình cứu hộ).
 - Không có `.prev` ⇒ đường cũ: rescue screen. Thêm vào rescue một lựa chọn *Previous version* khi
   `.prev` tồn tại (cho cả trường hợp bản mới chạy nhưng có lỗi người dùng thấy được). Settings cũng
   có nút này.

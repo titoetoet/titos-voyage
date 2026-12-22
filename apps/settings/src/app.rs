@@ -7,9 +7,11 @@
 //! Quick Panel changes things now (brightness, warmth, Wi-Fi, dark mode); Settings sets
 //! the habits: schedules, defaults, rules.
 //!
-//! The device is read when a page opens; the slow things (the main page's overview, Wi-Fi
-//! scan, disk usage, time sync, connecting) run on threads and come back through
-//! `Event::Reseed`. The rows of each page: `pages`; drawing them: `draw`.
+//! The device is read when a page opens, on threads (a `Probe` for each thing that takes a
+//! command): the page is drawn at once with what's known, or says it's checking. What's read
+//! comes back through `Event::Reseed`, as do the slow things (the main page's overview, Wi-Fi
+//! scan, disk usage, time sync, connecting). Only files are read on the UI thread. The rows
+//! of each page: `pages`; drawing them: `draw`.
 
 mod draw;
 mod pages;
@@ -17,7 +19,7 @@ mod rhythm;
 mod segmented;
 mod status_card;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -25,6 +27,7 @@ use std::time::{Duration, Instant};
 use ui::color::{GRAY06, WHITE, BLACK};
 use ui::extras::{self, ExtraKind};
 use ui::context::Context;
+use ui::device::CURRENT_DEVICE;
 use ui::font::{Fonts, UiFont};
 use ui::framebuffer::{Framebuffer, Pixmap, UpdateMode};
 use ui::geom::{Dir, LinearDir, Point, Rectangle};
@@ -325,6 +328,7 @@ enum Action {
     BtForget(String, String),
     ToggleAutoBrightness,
     SetUsbSsh(bool),
+    ToggleAutostart,
     Unavailable(&'static str),
     SetClock24(bool),
     Connect(String),
@@ -542,15 +546,86 @@ fn overview() -> Overview {
     }
 }
 
+/// What of the device a page reads, on a thread (lipc calls and commands): one each, so that
+/// a service that hangs holds up only its own line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Probe {
+    Light,
+    SleepTimeout,
+    Battery,
+    Wifi,
+    Bt,
+    Paired,
+    // The cable: SSH or drive, and drive mode now.
+    Usb,
+    // The SSH server and the Wi-Fi address.
+    Ssh,
+    // Titos opens when the Kindle starts.
+    Autostart,
+    Profiles,
+    Connection,
+    Offset,
+    Mac,
+}
+
+/// What a `Probe` found.
+enum Reading {
+    Light(Light),
+    SleepTimeout(u32),
+    Battery(Battery),
+    Wifi(WifiStatus),
+    Bt(BtStatus),
+    Paired(Vec<BtDevice>),
+    Usb { ssh: bool, drive: bool },
+    Ssh { running: bool, ip: Option<String> },
+    Autostart(bool),
+    Profiles(Vec<Profile>),
+    Connection(Vec<(String, String)>),
+    Offset(i32),
+    Mac(Option<String>),
+}
+
+fn read(probe: Probe) -> Reading {
+    match probe {
+        Probe::Light => Reading::Light(sys::light()),
+        Probe::SleepTimeout => Reading::SleepTimeout(sys::screensaver_timeout()),
+        Probe::Battery => Reading::Battery(sys::battery()),
+        Probe::Wifi => Reading::Wifi(sys::wifi_status()),
+        Probe::Bt => Reading::Bt(sys::bt_status()),
+        Probe::Paired => Reading::Paired(sys::bt_paired()),
+        Probe::Usb => Reading::Usb { ssh: sys::usb_ssh(), drive: sys::usb_drive_mode() },
+        Probe::Ssh => Reading::Ssh { running: sys::ssh_running(), ip: sys::ip_address() },
+        Probe::Autostart => Reading::Autostart(sys::autostart()),
+        Probe::Profiles => Reading::Profiles(sys::profiles()),
+        Probe::Connection => Reading::Connection(sys::connection_info()),
+        Probe::Offset => Reading::Offset(sys::current_offset()),
+        Probe::Mac => Reading::Mac(sys::mac_address()),
+    }
+}
+
+/// Puts `new` in `old`: whether it says something else.
+fn put<T: PartialEq>(old: &mut T, new: T) -> bool {
+    let changed = *old != new;
+    *old = new;
+    changed
+}
+
 /// What background jobs bring back.
 enum Done {
-    Overview(Box<Overview>),
-    Wifi(WifiStatus),
+    // With `Data::changes` as it was when the reading started.
+    Overview(u32, Box<Overview>),
+    Read(Probe, u32, Box<Reading>),
+    // `add_network`'s answer.
+    Joined(String, Result<(), String>),
+    /// What wifid settled on; after the switch was tapped, which tap (`wifi_switching`).
+    Wifi(WifiStatus, Option<u32>),
     Scan(WifiStatus, Vec<Network>, Vec<Profile>),
     Storage(Storage),
     Sizes(Vec<(u64, u64)>, u64),
     Notify(String),
     UsbSsh(Result<bool, String>),
+    // Asked to open at startup (true) or not, and how it went.
+    Autostart(bool, Result<(), String>),
     JoinFailed(String),
     Light(Light),
     // The radio switched (or not), then what it shows.
@@ -563,7 +638,8 @@ enum Done {
     AiTested(&'static str, Result<String, String>),
     // The filter lists downloaded: when, and how many rules.
     Adblock(Result<(i64, usize), String>),
-    Catalog(Result<extras::Catalog, String>),
+    // None: not looked for, Wi-Fi isn't connected.
+    Catalog(Option<Result<extras::Catalog, String>>),
     // A pack downloaded and installed (its id, name), or why not.
     // For a theme: the packs it needed and didn't get.
     ExtraInstalled(String, String, Result<Vec<String>, String>),
@@ -571,6 +647,17 @@ enum Done {
 
 #[derive(Default)]
 struct Data {
+    // The probes under way, and those that have answered at least once.
+    probing: HashSet<Probe>,
+    known: HashSet<Probe>,
+    // How many times the device was changed: a reading started before the last change is
+    // out of date, and read again.
+    changes: u32,
+    // Look for networks, Bluetooth devices, once the page knows the radio is on.
+    scan_wanted: bool,
+    bt_scan_wanted: bool,
+    joining: bool,
+    mac: Option<String>,
     // When the overview came back (the main page's card); loading it.
     overview_at: Option<Instant>,
     overview_loading: bool,
@@ -596,7 +683,12 @@ struct Data {
     // The USB cable carries SSH, not the drive (Titos' usb-ssh.sh); switching it.
     usb_ssh: bool,
     usb_switching: bool,
-    // Titos opens by itself when the Kindle starts.
+    /// Wi-Fi is being switched (the tap's `changes`): wifid may still say what it was, so
+    /// only what its watcher settles on is taken.
+    wifi_switching: Option<u32>,
+    // Titos opens by itself when the Kindle starts; changing it.
+    autostart: bool,
+    autostart_switching: bool,
     syncing: bool,
     connecting: Option<String>,
     bt: BtStatus,
@@ -654,6 +746,8 @@ pub struct SettingsApp {
     /// The finger is on the header's home/back button.
     back_pressed: bool,
     jobs: Arc<Mutex<Vec<Done>>>,
+    // From `start`: for what has no hub at hand (waking up).
+    hub: Option<Hub>,
     // A job changed the page: the header too must be drawn again.
     repaint: bool,
     // Decoded once: a photo takes a while on the Kindle.
@@ -678,13 +772,15 @@ impl SettingsApp {
             kbd: None,
             back_pressed: false,
             jobs: Arc::new(Mutex::new(Vec::new())),
+            hub: None,
             repaint: false,
             thumbs: Mutex::new(HashMap::new()),
             save_warned: false,
         };
         app.load_main_files();
-        // Left by an older installer, that asked here: Titos now always opens at startup.
-        if sys::take_welcome() {
+        // Left by an older installer, that asked here. Not on the Paperwhite 12, whose root file
+        // system isn't written unasked: the switch is in This Kindle.
+        if sys::take_welcome() && !CURRENT_DEVICE.is_mtk() {
             sys::set_autostart(true).ok();
         }
         app
@@ -692,6 +788,7 @@ impl SettingsApp {
 
     /// Reads the device for the main page, on a thread.
     pub fn start(&mut self, hub: &Hub) {
+        self.hub = Some(hub.clone());
         self.load(hub);
     }
 
@@ -761,6 +858,126 @@ impl SettingsApp {
         });
     }
 
+    fn probe(&mut self, hub: &Hub, probes: &[Probe]) {
+        for &probe in probes {
+            if self.data.probing.insert(probe) {
+                let at = self.data.changes;
+                self.spawn(hub, move || Done::Read(probe, at, Box::new(read(probe))));
+            }
+        }
+    }
+
+    fn read_overview(&mut self, hub: &Hub) {
+        if !self.data.overview_loading {
+            self.data.overview_loading = true;
+            let at = self.data.changes;
+            self.spawn(hub, move || Done::Overview(at, Box::new(overview())));
+        }
+    }
+
+    /// Puts a reading where the pages look for it: whether the page has something new to say.
+    fn apply_reading(&mut self, probe: Probe, reading: Reading) -> bool {
+        let d = &mut self.data;
+        let first = d.known.insert(probe);
+        let changed = match reading {
+            Reading::Light(v) => put(&mut d.light, v),
+            Reading::SleepTimeout(v) => put(&mut d.sleep_secs, v),
+            Reading::Battery(v) => put(&mut d.battery, v),
+            Reading::Wifi(v) => d.wifi_switching.is_none() && put(&mut d.wifi, v),
+            // While switching, the radio is neither on nor off yet.
+            Reading::Bt(v) => d.bt_switching.is_none() && put(&mut d.bt, v),
+            Reading::Paired(v) => d.bt_switching.is_none() && put(&mut d.bt_paired, v),
+            Reading::Usb { ssh, drive } => {
+                let changed = put(&mut d.usb_drive, drive);
+                (!d.usb_switching && put(&mut d.usb_ssh, ssh)) || changed
+            },
+            Reading::Ssh { running, ip } => {
+                let changed = put(&mut d.ssh, running);
+                put(&mut d.ip, ip) || changed
+            },
+            Reading::Autostart(v) => !d.autostart_switching && put(&mut d.autostart, v),
+            Reading::Profiles(v) => put(&mut d.profiles, v),
+            Reading::Connection(v) => put(&mut d.connection, v),
+            Reading::Offset(v) => put(&mut d.offset, v),
+            Reading::Mac(v) => put(&mut d.mac, v),
+        };
+        first || changed
+    }
+
+    /// The scans a page asked for, once it knows the radio is on. "Off" from before doesn't
+    /// settle it while a reading is under way.
+    fn start_wanted_scans(&mut self, hub: &Hub) {
+        let settled = |d: &Data, probe, on| d.known.contains(&probe) && (on || !d.probing.contains(&probe));
+        if self.data.scan_wanted && *self.page() == Page::Network && settled(&self.data, Probe::Wifi, self.data.wifi.enabled) {
+            self.data.scan_wanted = false;
+            if self.data.wifi.enabled {
+                self.scan(hub);
+            }
+        }
+        if self.data.bt_scan_wanted && *self.page() == Page::Bluetooth && settled(&self.data, Probe::Bt, self.data.bt.on) {
+            self.data.bt_scan_wanted = false;
+            self.bt_scan(hub);
+        }
+    }
+
+    /// Turns Wi-Fi on or off. When wifid refuses, the switch stays as it was.
+    fn toggle_wifi(&mut self, hub: &Hub) {
+        let on = !self.data.wifi.enabled;
+        if !sys::set_wifi(on) {
+            hub.send(Event::Notify(format!("Couldn't turn Wi-Fi {}.", if on { "on" } else { "off" }))).ok();
+            return;
+        }
+        self.data.changes += 1;
+        self.data.wifi_switching = Some(self.data.changes);
+        // Titos applies `wifi` from its settings when it starts again.
+        self.conf.set_wifi(on);
+        self.save_conf(hub);
+        self.data.wifi.enabled = on;
+        if !on {
+            self.data.wifi = WifiStatus { enabled: false, state: "NA".to_string(), ..Default::default() };
+            self.data.networks.clear();
+        }
+        self.watch_wifi(hub, 20, None, Some(on));
+    }
+
+    /// Titos opens when the Kindle starts, or no longer. On a thread: a script, which may write
+    /// the root file system.
+    fn toggle_autostart(&mut self, hub: &Hub) {
+        if self.data.autostart_switching {
+            return;
+        }
+        let on = !self.data.autostart;
+        self.data.autostart_switching = true;
+        self.data.changes += 1;
+        self.spawn(hub, move || Done::Autostart(on, sys::set_autostart(on)));
+    }
+
+    fn set_sleep(&mut self, secs: u32, hub: &Hub) {
+        if sys::set_screensaver_timeout(secs) {
+            self.data.changes += 1;
+            self.data.sleep_secs = secs;
+        } else {
+            hub.send(Event::Notify("Couldn't change when the Kindle sleeps.".to_string())).ok();
+        }
+    }
+
+    fn toggle_auto_brightness(&mut self, hub: &Hub) {
+        let on = !self.data.light.auto;
+        if !sys::set_auto_brightness(on) {
+            hub.send(Event::Notify("Couldn't change auto brightness.".to_string())).ok();
+            return;
+        }
+        self.data.changes += 1;
+        self.data.light.auto = on;
+        if on {
+            // powerd moves the light within a second or two: see where it went.
+            self.spawn(hub, || {
+                thread::sleep(Duration::from_millis(2500));
+                Done::Light(sys::light())
+            });
+        }
+    }
+
     fn scan(&mut self, hub: &Hub) {
         if self.data.scanning {
             return;
@@ -778,6 +995,7 @@ impl SettingsApp {
     /// `on`: Wi-Fi just switched to that (`None`: joining `want`). Turned on, wifid may still
     /// say off at the first look: that isn't settled (the switch flipped back to Off).
     fn watch_wifi(&self, hub: &Hub, secs: u64, want: Option<String>, on: Option<bool>) {
+        let switch = on.and(self.data.wifi_switching);
         self.spawn(hub, move || {
             let start = Instant::now();
             loop {
@@ -792,7 +1010,7 @@ impl SettingsApp {
                     if let Some(name) = want.filter(|_| !status.connected()) {
                         return Done::JoinFailed(format!("Couldn't connect to {}.", name));
                     }
-                    return Done::Wifi(status);
+                    return Done::Wifi(status, switch);
                 }
             }
         });
@@ -809,6 +1027,7 @@ impl SettingsApp {
     /// Runs a slow Bluetooth step on a thread; its message comes back as a notification.
     fn bt_job<F: FnOnce() -> String + Send + 'static>(&mut self, address: String, hub: &Hub, job: F) {
         self.data.bt_busy = Some(address);
+        self.data.changes += 1;
         self.spawn(hub, move || {
             let msg = job();
             Done::Bt(msg, sys::bt_status(), sys::bt_paired())
@@ -825,16 +1044,25 @@ impl SettingsApp {
 
     fn finish_jobs(&mut self, hub: &Hub) -> bool {
         let done: Vec<Done> = self.jobs.lock().map(|mut j| j.drain(..).collect()).unwrap_or_default();
-        let any = !done.is_empty();
+        // Something to draw again.
+        let mut any = false;
         for d in done {
+            any |= !matches!(d, Done::Read(..));
             match d {
-                Done::Overview(o) => {
+                Done::Overview(at, o) => {
                     let o = *o;
                     self.data.overview_loading = false;
+                    if at != self.data.changes {
+                        self.read_overview(hub);
+                        continue;
+                    }
+                    self.data.known.extend([Probe::Light, Probe::SleepTimeout, Probe::Battery, Probe::Wifi, Probe::Bt, Probe::Usb]);
                     self.data.overview_at = Some(Instant::now());
                     self.data.battery = o.battery;
                     self.data.sleeps = o.sleeps;
-                    self.data.wifi = o.wifi;
+                    if self.data.wifi_switching.is_none() {
+                        self.data.wifi = o.wifi;
+                    }
                     if self.data.bt_switching.is_none() {
                         self.data.bt = o.bt;
                     }
@@ -846,7 +1074,47 @@ impl SettingsApp {
                     }
                     self.data.usage = o.usage;
                 },
-                Done::Wifi(status) => {
+                Done::Read(probe, at, reading) => {
+                    self.data.probing.remove(&probe);
+                    if at != self.data.changes {
+                        self.probe(hub, &[probe]);
+                        continue;
+                    }
+                    any |= self.apply_reading(probe, *reading);
+                },
+                Done::Joined(essid, result) => {
+                    self.data.joining = false;
+                    self.data.changes += 1;
+                    // The form it came from, if it's still there.
+                    let form = matches!(self.stack.last(), Some(Page::Join(e)) if e.name.text.trim() == essid);
+                    match result {
+                        Ok(()) => {
+                            if form {
+                                self.stack.pop();
+                                self.kbd = None;
+                                self.sheet = 0;
+                                self.repaint = true;
+                            }
+                            self.data.connecting = Some(essid.clone());
+                            self.watch_wifi(hub, 30, Some(essid), None);
+                        },
+                        Err(e) => {
+                            self.data.connecting = None;
+                            match self.stack.last_mut() {
+                                Some(Page::Join(entry)) if form => entry.error = Some(e),
+                                _ => { hub.send(Event::Notify(e)).ok(); },
+                            }
+                        },
+                    }
+                },
+                Done::Wifi(status, switch) => {
+                    // A later tap is still settling, or this is from an earlier one.
+                    if switch != self.data.wifi_switching {
+                        continue;
+                    }
+                    self.data.wifi_switching = None;
+                    self.data.changes += 1;
+                    self.data.known.insert(Probe::Wifi);
                     if let Some(name) = self.data.connecting.take() {
                         if status.connected() {
                             hub.send(Event::Notify(format!("Connected to {}.", name))).ok();
@@ -861,8 +1129,11 @@ impl SettingsApp {
                     }
                 },
                 Done::Scan(status, networks, profiles) => {
+                    self.data.known.extend([Probe::Wifi, Probe::Profiles]);
                     self.data.scanning = false;
-                    self.data.wifi = status;
+                    if self.data.wifi_switching.is_none() {
+                        self.data.wifi = status;
+                    }
                     self.data.networks = networks;
                     self.data.profiles = profiles;
                 },
@@ -881,13 +1152,26 @@ impl SettingsApp {
                 },
                 Done::UsbSsh(result) => {
                     self.data.usb_switching = false;
-                    self.data.usb_ssh = sys::usb_ssh();
+                    self.data.changes += 1;
+                    if let Ok(ssh) = result {
+                        self.data.usb_ssh = ssh;
+                    }
+                    self.probe(hub, &[Probe::Usb]);
                     let msg = match result {
                         Ok(true) => "USB: SSH (192.168.15.244, port 22).".to_string(),
                         Ok(false) => "USB: drive mode.".to_string(),
                         Err(e) => e,
                     };
                     hub.send(Event::Notify(msg)).ok();
+                },
+                Done::Autostart(on, result) => {
+                    self.data.autostart_switching = false;
+                    self.data.changes += 1;
+                    match result {
+                        Ok(()) => self.data.autostart = on,
+                        Err(e) => { hub.send(Event::Notify(e)).ok(); },
+                    }
+                    self.probe(hub, &[Probe::Autostart]);
                 },
                 Done::AiTested(id, result) => {
                     if let Some(Page::AiProvider(f)) = self.stack.last_mut().filter(|p| matches!(p, Page::AiProvider(f) if f.id == id)) {
@@ -910,7 +1194,8 @@ impl SettingsApp {
                 },
                 Done::JoinFailed(msg) => {
                     self.data.connecting = None;
-                    self.data.wifi = sys::wifi_status();
+                    self.data.changes += 1;
+                    self.probe(hub, &[Probe::Wifi]);
                     hub.send(Event::Notify(msg)).ok();
                 },
                 Done::BtSwitched(result, status, paired) => {
@@ -924,6 +1209,8 @@ impl SettingsApp {
                     if let Some(msg) = msg {
                         hub.send(Event::Notify(msg)).ok();
                     }
+                    self.data.changes += 1;
+                    self.data.known.extend([Probe::Bt, Probe::Paired]);
                     self.data.bt = status;
                     self.data.bt_paired = paired;
                     self.data.bt_found.clear();
@@ -937,6 +1224,8 @@ impl SettingsApp {
                 },
                 Done::Bt(msg, status, paired) => {
                     self.data.bt_busy = None;
+                    self.data.changes += 1;
+                    self.data.known.extend([Probe::Bt, Probe::Paired]);
                     self.data.bt = status;
                     self.data.bt_found.retain(|f| !paired.iter().any(|p| p.address == f.address));
                     self.data.bt_paired = paired;
@@ -953,11 +1242,12 @@ impl SettingsApp {
                 Done::Catalog(result) => {
                     self.data.catalog_loading = false;
                     match result {
-                        Ok(c) => {
+                        Some(Ok(c)) => {
                             self.data.catalog = Some(c);
                             self.data.catalog_error = None;
                         },
-                        Err(e) => self.data.catalog_error = Some(e),
+                        Some(Err(e)) => self.data.catalog_error = Some(e),
+                        None => (),
                     }
                 },
                 Done::ExtraInstalled(id, name, result) => {
@@ -1004,6 +1294,7 @@ impl SettingsApp {
                 },
             }
         }
+        self.start_wanted_scans(hub);
         any
     }
 
@@ -1016,59 +1307,42 @@ impl SettingsApp {
         self.data.backups = backup::existing();
     }
 
-    /// Reads what the page shows.
+    /// Reads what the page shows: its files now, the device on threads.
     fn load(&mut self, hub: &Hub) {
         let page = self.page().clone();
         match page {
             Page::Main => {
                 self.load_main_files();
-                if !self.data.overview_loading {
-                    self.data.overview_loading = true;
-                    self.spawn(hub, || Done::Overview(Box::new(overview())));
-                }
+                self.read_overview(hub);
             },
             Page::Reading => {
                 let dir = self.conf.dir();
                 self.data.ai = ai::Config::load(&dir);
                 self.data.adblock = adblock::Config::load(&dir);
             },
-            Page::Light => self.data.light = sys::light(),
+            Page::Light => self.probe(hub, &[Probe::Light]),
             Page::Resting | Page::Battery => {
-                self.data.battery = sys::battery();
-                self.data.sleep_secs = sys::screensaver_timeout();
                 self.data.power = PowerConf::load();
                 self.data.sleeps = power::load_sleeps();
+                self.probe(hub, &[Probe::Battery, Probe::SleepTimeout]);
             },
-            Page::Connections => {
-                self.data.wifi = sys::wifi_status();
-                if self.data.bt_switching.is_none() {
-                    self.data.bt = sys::bt_status();
-                }
-                self.data.ssh = sys::ssh_running();
-                self.data.usb_drive = sys::usb_drive_mode();
-                if !self.data.usb_switching {
-                    self.data.usb_ssh = sys::usb_ssh();
-                }
-            },
+            Page::Connections => self.probe(hub, &[Probe::Wifi, Probe::Bt, Probe::Usb, Probe::Ssh]),
             Page::Network => {
-                self.data.wifi = sys::wifi_status();
-                if self.data.wifi.enabled {
-                    self.scan(hub);
-                }
+                self.data.scan_wanted = true;
+                self.probe(hub, &[Probe::Wifi]);
+                self.start_wanted_scans(hub);
             },
-            Page::NetworkInfo => self.data.connection = sys::connection_info(),
+            Page::NetworkInfo => self.probe(hub, &[Probe::Wifi, Probe::Connection]),
             Page::Bluetooth | Page::BtDevice(_) => {
-                if self.data.bt_switching.is_none() {
-                    self.data.bt = sys::bt_status();
-                    self.data.bt_paired = sys::bt_paired();
-                }
+                self.probe(hub, &[Probe::Bt, Probe::Paired]);
                 if page == Page::Bluetooth && self.data.bt_found.is_empty() {
-                    self.bt_scan(hub);
+                    self.data.bt_scan_wanted = true;
+                    self.start_wanted_scans(hub);
                 }
             },
-            Page::Saved => self.data.profiles = sys::profiles(),
+            Page::Saved => self.probe(hub, &[Probe::Profiles, Probe::Wifi]),
             Page::WifiIdle => self.data.power = PowerConf::load(),
-            Page::AutoSleep => self.data.sleep_secs = sys::screensaver_timeout(),
+            Page::AutoSleep => self.probe(hub, &[Probe::SleepTimeout]),
             Page::Ai | Page::AiProvider(_) => self.data.ai = ai::Config::load(&self.conf.dir()),
             Page::Browser => {
                 let dir = self.conf.dir();
@@ -1100,18 +1374,20 @@ impl SettingsApp {
             },
             Page::Kindle | Page::DateTime | Page::TimeZone => {
                 self.data.zone = sys::time_zone();
-                self.data.offset = sys::current_offset();
+                self.probe(hub, &[Probe::Offset]);
+                if page == Page::Kindle {
+                    self.probe(hub, &[Probe::Autostart]);
+                }
                 self.data.backups = backup::existing();
                 if page == Page::Kindle && self.data.storage.is_none() {
                     self.spawn(hub, || Done::Storage(storage()));
                 }
             },
             Page::Ssh | Page::About => {
-                self.data.usb_ssh = sys::usb_ssh();
-                self.data.ssh = sys::ssh_running();
-                self.data.ip = sys::ip_address();
-                self.data.battery = sys::battery();
-                self.data.wifi = sys::wifi_status();
+                self.probe(hub, &[Probe::Usb, Probe::Ssh, Probe::Battery, Probe::Wifi]);
+                if page == Page::About {
+                    self.probe(hub, &[Probe::Mac]);
+                }
                 if self.data.storage.is_none() {
                     self.spawn(hub, || Done::Storage(storage()));
                 }
@@ -1142,15 +1418,17 @@ impl SettingsApp {
         }
         let now = ui::chrono::Utc::now().timestamp();
         let stale = self.data.catalog.as_ref().is_none_or(|c| c.stale(now));
-        if !force && !(stale && (sys::fake() || sys::wifi_status().connected())) {
+        if !force && !stale {
             return;
         }
         self.data.catalog_loading = true;
         self.spawn(hub, move || {
             if force {
                 ui::net::ensure_online(ui::net::WAIT);
+            } else if !sys::fake() && !sys::wifi_status().connected() {
+                return Done::Catalog(None);
             }
-            Done::Catalog(extras::refresh(&places, &url, build))
+            Done::Catalog(Some(extras::refresh(&places, &url, build)))
         });
     }
 
@@ -1451,17 +1729,7 @@ impl SettingsApp {
                 self.open(last, hub, rq, context);
             },
             Action::ToggleWifi => {
-                let on = !self.data.wifi.enabled;
-                sys::set_wifi(on);
-                // Titos applies `wifi` from its settings when it starts again.
-                self.conf.set_wifi(on);
-                self.save_conf(hub);
-                self.data.wifi.enabled = on;
-                if !on {
-                    self.data.wifi = WifiStatus { enabled: false, state: "NA".to_string(), ..Default::default() };
-                    self.data.networks.clear();
-                }
-                self.watch_wifi(hub, 20, None, Some(on));
+                self.toggle_wifi(hub);
                 self.refresh_body(rq);
             },
             Action::Unavailable(msg) => { hub.send(Event::Notify(msg.to_string())).ok(); },
@@ -1471,6 +1739,7 @@ impl SettingsApp {
                 }
                 let on = !self.data.bt.on;
                 self.data.bt_switching = Some(on);
+                self.data.changes += 1;
                 self.data.bt_found.clear();
                 self.data.bt_scanning = false;
                 self.spawn(hub, move || {
@@ -1521,16 +1790,7 @@ impl SettingsApp {
                 self.refresh_body(rq);
             },
             Action::ToggleAutoBrightness => {
-                let on = !self.data.light.auto;
-                sys::set_auto_brightness(on);
-                self.data.light.auto = on;
-                if on {
-                    // powerd moves the light within a second or two: see where it went.
-                    self.spawn(hub, || {
-                        thread::sleep(Duration::from_millis(2500));
-                        Done::Light(sys::light())
-                    });
-                }
+                self.toggle_auto_brightness(hub);
                 self.refresh_body(rq);
             },
             Action::SetOrientation(lock) => {
@@ -1570,6 +1830,7 @@ impl SettingsApp {
             },
             Action::Connect(essid) => {
                 if sys::connect(&essid) {
+                    self.data.changes += 1;
                     self.data.connecting = Some(essid.clone());
                     self.watch_wifi(hub, 25, Some(essid), None);
                 } else {
@@ -1581,7 +1842,7 @@ impl SettingsApp {
                 if secured {
                     self.open(Page::Join(Entry { name: TextField::new(&essid), secured: true, focus: 1, ..Default::default() }), hub, rq, context);
                 } else {
-                    self.join(essid, None, hub, rq, context);
+                    self.join(essid, None, hub, rq);
                 }
             },
             Action::Forget(netid, essid) => {
@@ -1595,8 +1856,7 @@ impl SettingsApp {
                 self.refresh_body(rq);
             },
             Action::SetSleep(secs) => {
-                sys::set_screensaver_timeout(secs);
-                self.data.sleep_secs = secs;
+                self.set_sleep(secs, hub);
                 self.refresh_body(rq);
             },
             Action::SetWifiIdle(min) => {
@@ -1733,9 +1993,21 @@ impl SettingsApp {
             Action::SetUsbSsh(on) => {
                 if !self.data.usb_switching && on != self.data.usb_ssh {
                     self.data.usb_switching = true;
+                    self.data.changes += 1;
                     self.spawn(hub, move || Done::UsbSsh(sys::set_usb_ssh(on).map(|()| on)));
                     self.refresh_body(rq);
                 }
+            },
+            // The Paperwhite 12's system partition is written the first time: asked first.
+            Action::ToggleAutostart => {
+                if !self.data.autostart && CURRENT_DEVICE.is_mtk() {
+                    self.confirm = Some(Confirm::new("Open Titos at startup?".to_string(),
+                        "The first time, this writes a small file to the Kindle's system partition. Keep the Kindle on its charger, and don't turn it off meanwhile.".to_string(),
+                        "Turn on".to_string(), Action::ToggleAutostart));
+                } else {
+                    self.toggle_autostart(hub);
+                }
+                self.refresh_body(rq);
             },
             Action::SyncTime => {
                 if !self.data.syncing {
@@ -1750,6 +2022,7 @@ impl SettingsApp {
             Action::SetZone(name) => {
                 match sys::set_time_zone(name) {
                     Ok(()) => {
+                        self.data.changes += 1;
                         self.data.zone = name.to_string();
                         self.data.offset = sys::current_offset();
                         hub.send(Event::Notify("Time zone set: Titos shows it when it starts again.".to_string())).ok();
@@ -1893,7 +2166,7 @@ impl SettingsApp {
                     return;
                 }
                 let password = e.secured.then_some(e.password.text.clone());
-                self.join(name, password, hub, rq, context);
+                self.join(name, password, hub, rq);
             },
         }
     }
@@ -1903,8 +2176,9 @@ impl SettingsApp {
         match action {
             Action::Forget(netid, _) => {
                 if sys::forget(netid) {
-                    self.data.profiles = sys::profiles();
-                    self.data.wifi = sys::wifi_status();
+                    self.data.changes += 1;
+                    self.data.profiles.retain(|p| p.netid != netid);
+                    self.probe(hub, &[Probe::Profiles, Probe::Wifi]);
                 } else {
                     hub.send(Event::Notify("wifid refused to forget it.".to_string())).ok();
                 }
@@ -1924,6 +2198,7 @@ impl SettingsApp {
                 self.spawn(hub, || Done::Storage(storage()));
             },
             Action::BtForget(address, _) => self.bt_forget(address, hub),
+            Action::ToggleAutostart => self.toggle_autostart(hub),
             Action::ExtraRemove(id) => {
                 // The theme in use: the settings from before it come back first.
                 if self.conf.theme().as_ref() == Some(&id) {
@@ -1977,26 +2252,21 @@ impl SettingsApp {
         self.refresh_body(rq);
     }
 
-    fn join(&mut self, essid: String, password: Option<String>, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        match sys::add_network(&essid, password.as_deref()) {
-            Ok(()) => {
-                if let Some(Page::Join(_)) = self.stack.last() {
-                    self.stack.pop();
-                    self.kbd = None;
-                }
-                self.data.connecting = Some(essid.clone());
-                self.watch_wifi(hub, 30, Some(essid), None);
-                self.refresh_all(rq, context);
-            },
-            Err(e) => {
-                if let Some(Page::Join(entry)) = self.stack.last_mut() {
-                    entry.error = Some(e);
-                    self.refresh_body(rq);
-                } else {
-                    hub.send(Event::Notify(e)).ok();
-                }
-            },
+    /// Saves and connects to a network, on a thread (`Done::Joined`).
+    fn join(&mut self, essid: String, password: Option<String>, hub: &Hub, rq: &mut RenderQueue) {
+        if self.data.joining {
+            return;
         }
+        self.data.joining = true;
+        self.data.changes += 1;
+        if !matches!(self.stack.last(), Some(Page::Join(_))) {
+            self.data.connecting = Some(essid.clone());
+        }
+        self.spawn(hub, move || {
+            let result = sys::add_network(&essid, password.as_deref());
+            Done::Joined(essid, result)
+        });
+        self.refresh_body(rq);
     }
 
     // ------------------------------------------------------------ Input
@@ -2525,13 +2795,8 @@ impl View for SettingsApp {
             },
             Event::Device(DeviceEvent::NetUp) | Event::Device(DeviceEvent::NetDown) => {
                 match self.page() {
-                    Page::Network | Page::NetworkInfo | Page::Connections => {
-                        self.data.wifi = sys::wifi_status();
-                        if *self.page() == Page::NetworkInfo {
-                            self.data.connection = sys::connection_info();
-                        }
-                        self.refresh_body(rq);
-                    },
+                    Page::Network | Page::Connections => self.probe(hub, &[Probe::Wifi]),
+                    Page::NetworkInfo => self.probe(hub, &[Probe::Wifi, Probe::Connection]),
                     Page::Main => self.load(hub),
                     _ => (),
                 }
@@ -2647,13 +2912,13 @@ impl ui::app::App for SettingsApp {
     // Wi-Fi may have been turned off while asleep ("Wi-Fi off while asleep", the night): the
     // pages show what is now, not what was.
     fn on_wake(&mut self) {
+        let Some(hub) = self.hub.clone() else { return };
         if matches!(self.page(), Page::Network | Page::NetworkInfo | Page::Connections) {
-            self.data.wifi = sys::wifi_status();
+            self.probe(&hub, &[Probe::Wifi]);
         }
-        // The battery as it is after the night, not as it was when the Kindle went to sleep
-        // (read from sysfs: no wait).
+        // The battery as it is after the night, not as it was when the Kindle went to sleep.
         if matches!(self.page(), Page::Main | Page::Resting | Page::Battery) {
-            self.data.battery = sys::battery();
+            self.probe(&hub, &[Probe::Battery]);
             if !matches!(self.page(), Page::Main) {
                 self.data.sleeps = power::load_sleeps();
             }
@@ -2682,5 +2947,157 @@ mod tests {
         assert_eq!(icons_name("default"), "Default");
         assert_eq!(home_picture_name(file), "Your picture");
         assert_eq!(picture_name("logo:"), None);
+    }
+
+    // The emulator's device is one for the whole process.
+    static DEVICE: Mutex<()> = Mutex::new(());
+
+    fn app() -> (SettingsApp, Hub, std::sync::mpsc::Receiver<Event>, std::sync::MutexGuard<'static, ()>) {
+        let device = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
+        sys::set_fake(true);
+        sys::set_fake_refuses(false);
+        let dir = std::env::temp_dir().join(format!("settings-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conf = TitosConf::load(&dir.join("titos.toml"));
+        let (hub, events) = std::sync::mpsc::channel();
+        (SettingsApp::new(rect![0, 0, 1264, 1680], conf), hub, events, device)
+    }
+
+    fn notices(events: &std::sync::mpsc::Receiver<Event>) -> Vec<String> {
+        events.try_iter().filter_map(|e| if let Event::Notify(m) = e { Some(m) } else { None }).collect()
+    }
+
+    /// Waits for the next job and takes it in.
+    fn finish(app: &mut SettingsApp, hub: &Hub, events: &std::sync::mpsc::Receiver<Event>) -> bool {
+        while !matches!(events.recv_timeout(Duration::from_secs(10)).unwrap(), Event::Reseed) {}
+        app.finish_jobs(hub)
+    }
+
+    #[test]
+    fn a_refused_change_leaves_what_was_shown() {
+        let (mut app, hub, events, _device) = app();
+        app.data.wifi = sys::wifi_status();
+        app.data.sleep_secs = sys::screensaver_timeout();
+        app.data.light = sys::light();
+        let (wifi, sleep, light) = (app.data.wifi.clone(), app.data.sleep_secs, app.data.light);
+        sys::set_fake_refuses(true);
+        app.toggle_wifi(&hub);
+        app.set_sleep(sleep + 60, &hub);
+        app.toggle_auto_brightness(&hub);
+        sys::set_fake_refuses(false);
+        assert_eq!((app.data.wifi.clone(), app.data.sleep_secs, app.data.light), (wifi, sleep, light));
+        assert_eq!(notices(&events).len(), 3);
+    }
+
+    #[test]
+    fn opening_at_startup_is_switched_on_a_thread() {
+        let (mut app, hub, events, _device) = app();
+        app.stack.push(Page::Kindle);
+        let row = |app: &SettingsApp| app.rows().into_iter().find_map(|r| match r.kind {
+            Kind::Toggle { ref title, on, .. } if title == "Open at startup" => Some((on, r.action == Some(Action::ToggleAutostart))),
+            _ => None,
+        });
+        // Not read yet: no switch to tap.
+        assert_eq!(row(&app), None);
+        app.apply_reading(Probe::Autostart, Reading::Autostart(false));
+        assert_eq!(row(&app), Some((false, true)));
+        app.toggle_autostart(&hub);
+        // Changing: a second tap does nothing, a reading from before isn't taken.
+        assert_eq!(row(&app), Some((false, false)));
+        assert!(!app.apply_reading(Probe::Autostart, Reading::Autostart(true)));
+        finish(&mut app, &hub, &events);
+        assert!(sys::autostart());
+        assert_eq!(row(&app), Some((true, true)));
+        // Refused (no charger): it stays as it was, and that's said.
+        finish(&mut app, &hub, &events);
+        sys::set_fake_refuses(true);
+        app.toggle_autostart(&hub);
+        let mut said = Vec::new();
+        while app.data.autostart_switching {
+            match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Event::Reseed => { app.finish_jobs(&hub); },
+                Event::Notify(m) => said.push(m),
+                _ => (),
+            }
+        }
+        sys::set_fake_refuses(false);
+        said.extend(notices(&events));
+        assert_eq!(row(&app), Some((true, true)));
+        assert!(said.iter().any(|m| m.contains("charger")), "{:?}", said);
+        sys::set_autostart(false).unwrap();
+    }
+
+    #[test]
+    fn a_switching_wifi_keeps_what_was_tapped() {
+        let (mut app, hub, events, _device) = app();
+        app.data.wifi = sys::wifi_status();
+        app.data.known.insert(Probe::Wifi);
+        let before = app.data.wifi.clone();
+        app.toggle_wifi(&hub);
+        // wifid still says what it was: not taken while it switches.
+        assert!(!app.apply_reading(Probe::Wifi, Reading::Wifi(before)));
+        assert!(!app.data.wifi.enabled);
+        // The watcher of that tap settles it.
+        finish(&mut app, &hub, &events);
+        assert!(app.data.wifi_switching.is_none() && !app.data.wifi.enabled);
+        app.toggle_wifi(&hub);
+        finish(&mut app, &hub, &events);
+        assert!(app.data.wifi_switching.is_none() && app.data.wifi.enabled);
+    }
+
+    #[test]
+    fn what_is_not_read_yet_cannot_be_changed() {
+        let (mut app, _hub, _events, _device) = app();
+        let offers = |app: &SettingsApp| app.rows().iter().any(|row| {
+            let changes = |a: &Action| matches!(a, Action::SetSleep(_) | Action::SetUsbSsh(_));
+            match &row.kind {
+                Kind::Choice { actions, .. } => actions.iter().any(changes),
+                _ => row.action.as_ref().is_some_and(changes),
+            }
+        });
+        for (page, probe) in [(Page::AutoSleep, Probe::SleepTimeout), (Page::Connections, Probe::Usb)] {
+            app.stack.push(page);
+            assert!(!offers(&app));
+            app.data.known.insert(probe);
+            assert!(offers(&app));
+        }
+    }
+
+    #[test]
+    fn a_scan_waits_for_the_fresh_reading() {
+        let (mut app, hub, events, _device) = app();
+        // Known off from before, on by now.
+        app.data.known.insert(Probe::Wifi);
+        app.stack.push(Page::Network);
+        app.load(&hub);
+        assert!(!app.data.scanning);
+        finish(&mut app, &hub, &events);
+        assert!(app.data.scanning);
+        finish(&mut app, &hub, &events);
+        assert!(!app.data.networks.is_empty());
+    }
+
+    #[test]
+    fn a_page_reads_the_device_on_threads() {
+        let (mut app, hub, events, _device) = app();
+        app.stack.push(Page::Connections);
+        app.load(&hub);
+        // Nothing read yet: the page says so rather than "Off".
+        assert!(app.data.known.is_empty());
+        for _ in 0..4 {
+            finish(&mut app, &hub, &events);
+        }
+        assert!(app.data.wifi.enabled && app.data.ssh && app.data.known.contains(&Probe::Bt));
+        // Read again, the same: nothing to draw.
+        app.probe(&hub, &[Probe::Wifi]);
+        assert!(!finish(&mut app, &hub, &events));
+        // A reading from before a change is dropped, and read again.
+        app.probe(&hub, &[Probe::SleepTimeout]);
+        app.set_sleep(1234, &hub);
+        app.data.sleep_secs = 0;
+        finish(&mut app, &hub, &events);
+        assert_eq!(app.data.sleep_secs, 0);
+        finish(&mut app, &hub, &events);
+        assert_eq!(app.data.sleep_secs, 1234);
     }
 }

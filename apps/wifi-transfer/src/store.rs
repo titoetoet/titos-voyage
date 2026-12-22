@@ -135,6 +135,14 @@ impl Store {
         (real.starts_with(&root) && real.is_dir()).then_some(path)
     }
 
+    /// The free space where files go, in bytes (`None` if it can't be read).
+    pub fn free(&self) -> Option<u64> {
+        let st = nix::sys::statvfs::statvfs(&self.root).ok()?;
+        // Not u64 on the Kindle (32 bits).
+        #[allow(clippy::unnecessary_cast)]
+        Some(st.blocks_available() as u64 * st.fragment_size() as u64)
+    }
+
     /// [`PARTS_DIR`], created if needed, emptied of the `.part` files an earlier run left
     /// (the app was killed in the middle of a file).
     pub fn parts_dir(&self) -> io::Result<PathBuf> {

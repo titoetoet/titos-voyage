@@ -19,7 +19,7 @@ fn main() -> Result<(), Error> {
     app::run_emulator(&SPEC, |context, hub| {
         let data = Path::new("audiobooks-data");
         std::fs::create_dir_all(data.join("us")).ok();
-        let library = Library::load(data)?;
+        let library = Library::load(data);
         println!("Library in {}.", data.display());
         let mut app = AudiobooksApp::new(library, &data.join("us"), hub, context);
         // `--open <path>`, as File Manager does on the Kindle.

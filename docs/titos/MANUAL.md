@@ -86,7 +86,7 @@ With *Three columns*, the page is cut in three columns, 1/5, 3/5 and 1/5 of its 
 
 A link is followed wherever it's tapped. A hold on a picture shows it on the whole screen.
 
-Swipe west/east to go to the next/previous page, slanted too (a thumb's swipe from the corner of the Kindle). A curved swipe stays a swipe: the arrow and corner gestures below are drawn with a sharp bend.
+Swipe west/east to go to the next/previous page, slanted too (a thumb's swipe from the corner of the Kindle). A swipe with a sharp bend (an arrow, a corner) does nothing in a book.
 
 Swipe north/south to scroll the page stream when the zoom mode is fit-to-width. If the scroll mode is set to *page*, the scrolling is limited to the current page.
 
@@ -99,22 +99,6 @@ Spread (resp. pinch) diagonally to zoom in (resp. out) on the current page (the 
 When the zoom mode is *custom*:
 - Tapping a peripheral region moves the view port in the corresponding direction.
 - Swiping moves the view port in the swipe's opposite direction.
-
-The following swipe sequences are recognized:
-
-![Swipe Sequences](../artworks/swipe_sequences.svg)
-
-- Arrow west/east: go to the previous/next chapter in normal mode, the first/last results in search mode.
-- Arrow north/south: start searching text backward/forward.
-- Top left/right corner: go to the previous/next bookmark.
-- Bottom left corner: guess the frontlight if there's more than two frontlight presets defined, toggle the frontlight otherwise.
-- Bottom right corner: toggle the dithering mode.
-
-Simultaneous swipe sequences:
-
-- Cross (east arrow with the left hand, west arrow with the right hand): go back to the home screen.
-- Diamond (west arrow with the left hand, east arrow with the right hand): toggle the top and bottom bars.
-- Top left/right multi-corner: go to the previous/next annotation or highlight.
 
 ### Text Selection
 

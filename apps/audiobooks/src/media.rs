@@ -1,10 +1,11 @@
-//! What an audio file says about itself: tags (title, author, narrator, cover), duration
+//! What an audio file says about itself: tags (title, author, narrator), duration, cover
 //! and, for `.m4b`, chapters. Ported from shellbooks' `metadata.rs` and `chapters.rs`
 //! (id3 for mp3, mp4ameta for m4b/m4a); durations of other formats come from symphonia.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use mp4ameta::ReadConfig;
 use symphonia::core::codecs::CODEC_TYPE_NULL;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
@@ -36,7 +37,6 @@ pub struct Tags {
     pub narrator: Option<String>,
     /// The album tag: the book's title for books made of several files.
     pub album: Option<String>,
-    pub cover: Option<Vec<u8>>,
     pub duration: Option<f64>,
 }
 
@@ -51,7 +51,8 @@ fn non_empty(s: Option<&str>) -> Option<String> {
     s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-/// Tags and, for m4b/m4a, chapters. Never fails: an unreadable file gives empty tags.
+/// Tags and, for m4b/m4a, chapters. Never fails: an unreadable file gives empty tags. The
+/// cover is read apart ([`cover`]): it's only wanted from a book's first file.
 pub fn read(path: &Path) -> (Tags, Vec<RawChapter>) {
     let (mut tags, chapters) = match extension(path).as_deref() {
         Some("m4b") | Some("m4a") => read_mp4(path).unwrap_or_default(),
@@ -62,6 +63,19 @@ pub fn read(path: &Path) -> (Tags, Vec<RawChapter>) {
         tags.duration = probe_duration(path);
     }
     (tags, chapters)
+}
+
+/// The picture in the tags of an mp3 or an m4b/m4a.
+pub fn cover(path: &Path) -> Option<Vec<u8>> {
+    match extension(path).as_deref() {
+        Some("m4b") | Some("m4a") => {
+            let config = ReadConfig { read_meta_items: true, read_image_data: true, ..ReadConfig::NONE };
+            let tag = mp4ameta::Tag::read_with_path(path, &config).ok()?;
+            tag.artwork().map(|a| a.data.to_vec())
+        },
+        Some("mp3") => id3::Tag::read_from_path(path).ok()?.pictures().next().map(|p| p.data.clone()),
+        _ => None,
+    }
 }
 
 fn read_mp3(path: &Path) -> Tags {
@@ -76,7 +90,6 @@ fn read_mp3(path: &Path) -> Tags {
         author: non_empty(tag.artist()).or_else(|| non_empty(tag.album_artist())),
         narrator: tag.get("TCOM").and_then(|f| non_empty(f.content().text())),
         album: non_empty(tag.album()),
-        cover: tag.pictures().next().map(|p| p.data.clone()),
         // id3's TLEN is in milliseconds, often missing or wrong: symphonia's
         // duration is preferred (`probe_duration`).
         duration: None,
@@ -85,14 +98,14 @@ fn read_mp3(path: &Path) -> Tags {
 }
 
 fn read_mp4(path: &Path) -> Option<(Tags, Vec<RawChapter>)> {
-    let tag = mp4ameta::Tag::read_from_path(path).ok()?;
+    let config = ReadConfig { read_image_data: false, ..ReadConfig::DEFAULT };
+    let tag = mp4ameta::Tag::read_with_path(path, &config).ok()?;
     let total = tag.duration().as_secs_f64();
     let tags = Tags {
         title: non_empty(tag.title()),
         author: non_empty(tag.artist()).or_else(|| non_empty(tag.album_artist())),
         narrator: non_empty(tag.composer()),
         album: non_empty(tag.album()),
-        cover: tag.artwork().map(|a| a.data.to_vec()),
         duration: (total > 0.0).then_some(total),
     };
     // Each chapter runs until the next one starts, the last one to the end of the file.

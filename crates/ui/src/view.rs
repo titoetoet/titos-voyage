@@ -212,7 +212,49 @@ pub fn handle_event(view: &mut dyn View, evt: &Event, hub: &Hub, parent_bus: &mu
 // TITOS_TRACE: log slow renders.
 static TRACE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("TITOS_TRACE").is_some());
 
-pub fn render(view: &dyn View, wait: bool, ids: &FxHashMap<Id, Vec<Rectangle>>, rects: &mut Vec<Rectangle>,
+/// Set to `lazy` to wait for the e-ink updates in flight under a view only where drawing
+/// over them would show: before a flashing `Full` update, and before an A2 one (`Fast`,
+/// `FastMono`) over a gray one (`Gui`, `Partial`, `Full`). Anything else (the default): before
+/// every draw that asks for it, as always. To compare the two on a device.
+pub const RENDER_WAIT_ENV: &str = "TITOS_RENDER_WAIT";
+
+static LAZY_WAIT: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var(RENDER_WAIT_ENV).is_ok_and(|v| v == "lazy"));
+
+// Whether a draw going out as `next` waits for the update `in_flight` under it.
+fn must_wait(lazy: bool, wait: bool, next: UpdateMode, in_flight: UpdateMode) -> bool {
+    let a2 = |mode| matches!(mode, UpdateMode::Fast | UpdateMode::FastMono);
+    wait && (!lazy || next == UpdateMode::Full || (a2(next) && !a2(in_flight)))
+}
+
+// Before drawing `rect` for an update `mode`: waits for the updates in flight under it
+// (`must_wait`), which leave `updating`; the ones not waited for stay, for a later draw.
+fn wait_for_overlapping(updating: &mut Vec<UpdateData>, rect: &Rectangle, wait: bool, mode: UpdateMode,
+                        lazy: bool, fb: &dyn Framebuffer) {
+    updating.retain(|update| {
+        if !rect.overlaps(&update.rect) {
+            return true;
+        }
+        if update.has_completed() {
+            return false;
+        }
+        if !must_wait(lazy, wait, mode, update.mode) {
+            return true;
+        }
+        let started = Instant::now();
+        fb.wait(update.token)
+          .map_err(|e| eprintln!("Can't wait for {}, {}: {:#}",
+                                 update.token, update.rect, e))
+          .ok();
+        if *TRACE {
+            eprintln!("      waited {} ms for {:?} {} (in flight for {} ms) before {:?}", started.elapsed().as_millis(),
+                      update.mode, update.rect, update.time.elapsed().as_millis(), mode);
+        }
+        false
+    });
+}
+
+pub fn render(view: &dyn View, wait: bool, mode: UpdateMode, ids: &FxHashMap<Id, Vec<Rectangle>>, rects: &mut Vec<Rectangle>,
               bgs: &mut Vec<Rectangle>, fb: &mut dyn Framebuffer, fonts: &mut Fonts, updating: &mut Vec<UpdateData>) {
     let mut render_rects = Vec::new();
 
@@ -223,16 +265,7 @@ pub fn render(view: &dyn View, wait: bool, ids: &FxHashMap<Id, Vec<Rectangle>>, 
             let render_rect = view.render_rect(&rect);
 
             if wait {
-                updating.retain(|update| {
-                    let overlaps = render_rect.overlaps(&update.rect);
-                    if overlaps && !update.has_completed() {
-                        fb.wait(update.token)
-                          .map_err(|e| eprintln!("Can't wait for {}, {}: {:#}",
-                                                 update.token, update.rect, e))
-                          .ok();
-                    }
-                    !overlaps
-                });
+                wait_for_overlapping(updating, &render_rect, wait, mode, *LAZY_WAIT, fb);
             }
 
             let started = std::time::Instant::now();
@@ -282,7 +315,7 @@ pub fn render(view: &dyn View, wait: bool, ids: &FxHashMap<Id, Vec<Rectangle>>, 
     }
 
     for i in 0..view.len() {
-        render(view.child(i), wait, ids, rects, bgs, fb, fonts, updating);
+        render(view.child(i), wait, mode, ids, rects, bgs, fb, fonts, updating);
     }
 }
 
@@ -304,22 +337,31 @@ pub fn process_render_queue(view: &dyn View, rq: &mut RenderQueue, context: &mut
         }
 
         let started = Instant::now();
-        render(view, wait, &ids, &mut rects, &mut bgs,
+        render(view, wait, mode, &ids, &mut rects, &mut bgs,
                context.fb.as_mut(), &mut context.fonts, updating);
         if *TRACE {
             eprintln!("      render pass {:?}: {} ms, {} rects", mode, started.elapsed().as_millis(), rects.len());
         }
 
-        for rect in rects {
-            let started = Instant::now();
-            let result = context.fb.update(&rect, mode);
-            if *TRACE {
-                eprintln!("      update {} {:?}: {} ms", rect, mode, started.elapsed().as_millis());
-            }
-            match result {
-                Ok(token) => { updating.push(UpdateData { token, rect, time: Instant::now()}); },
-                Err(err) => { eprintln!("Can't update {}: {:#}.", rect, err); },
-            }
+        send_updates(context.fb.as_mut(), rects, mode, updating);
+    }
+}
+
+// Asks the screen to show `rects`, each cut to the screen: the driver refuses a region that
+// goes past an edge, and what was drawn of it on the screen would never show. One that is
+// wholly off the screen is not sent.
+fn send_updates(fb: &mut dyn Framebuffer, rects: Vec<Rectangle>, mode: UpdateMode, updating: &mut Vec<UpdateData>) {
+    let screen = fb.rect();
+    for rect in rects {
+        let Some(rect) = rect.intersection(&screen) else { continue };
+        let started = Instant::now();
+        let result = fb.update(&rect, mode);
+        if *TRACE {
+            eprintln!("      update {} {:?}: {} ms", rect, mode, started.elapsed().as_millis());
+        }
+        match result {
+            Ok(token) => { updating.push(UpdateData { token, rect, mode, time: Instant::now() }); },
+            Err(err) => { eprintln!("Can't update {}: {:#}.", rect, err); },
         }
     }
 }
@@ -377,6 +419,8 @@ pub struct UpdateData {
     pub token: u32,
     pub time: Instant,
     pub rect: Rectangle,
+    /// Its waveform: what may be drawn over it while it runs (`RENDER_WAIT_ENV`).
+    pub mode: UpdateMode,
 }
 
 // Longer than a full GC16 refresh: past it, an update is taken as done without asking.
@@ -438,5 +482,111 @@ impl IdFeeder {
 
     pub fn next(&self) -> Id {
         self.0.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::framebuffer::Pixmap;
+
+    #[test]
+    fn lazy_wait_only_where_it_shows() {
+        use UpdateMode::*;
+        for next in [Gui, Partial, Full, Fast, FastMono] {
+            for in_flight in [Gui, Partial, Full, Fast, FastMono] {
+                // Today's behaviour: every draw that asks waits; `no_wait` never does.
+                assert!(must_wait(false, true, next, in_flight));
+                assert!(!must_wait(false, false, next, in_flight));
+                assert!(!must_wait(true, false, next, in_flight));
+            }
+        }
+        // Lazy: a flash waits for anything, A2 for a gray update, nothing else.
+        assert!(must_wait(true, true, Full, Gui) && must_wait(true, true, Full, Fast));
+        assert!(must_wait(true, true, Fast, Gui) && must_wait(true, true, FastMono, Partial) && must_wait(true, true, Fast, Full));
+        assert!(!must_wait(true, true, Fast, FastMono) && !must_wait(true, true, FastMono, Fast));
+        assert!(!must_wait(true, true, Gui, Gui) && !must_wait(true, true, Partial, Full) && !must_wait(true, true, Gui, Fast));
+    }
+
+    // A screen that refuses, as the EPDC does, a region that isn't wholly on it.
+    struct Strict {
+        dims: (u32, u32),
+        sent: Vec<Rectangle>,
+    }
+
+    impl Framebuffer for Strict {
+        fn set_pixel(&mut self, _: u32, _: u32, _: crate::color::Color) {}
+        fn set_blended_pixel(&mut self, _: u32, _: u32, _: crate::color::Color, _: f32) {}
+        fn invert_region(&mut self, _: &Rectangle) {}
+        fn shift_region(&mut self, _: &Rectangle, _: u8) {}
+        fn update(&mut self, rect: &Rectangle, _: UpdateMode) -> Result<u32, anyhow::Error> {
+            if rect.is_empty() || !self.rect().contains(rect) {
+                return Err(anyhow::format_err!("EINVAL"));
+            }
+            self.sent.push(*rect);
+            Ok(self.sent.len() as u32)
+        }
+        fn wait(&self, _: u32) -> Result<i32, anyhow::Error> { Ok(1) }
+        fn save(&self, _: &str) -> Result<(), anyhow::Error> { Ok(()) }
+        fn set_rotation(&mut self, _: i8) -> Result<(u32, u32), anyhow::Error> { Ok(self.dims) }
+        fn set_monochrome(&mut self, _: bool) {}
+        fn set_dithered(&mut self, _: bool) {}
+        fn set_inverted(&mut self, _: bool) {}
+        fn monochrome(&self) -> bool { false }
+        fn dithered(&self) -> bool { false }
+        fn inverted(&self) -> bool { false }
+        fn width(&self) -> u32 { self.dims.0 }
+        fn height(&self) -> u32 { self.dims.1 }
+    }
+
+    // A region partly off the screen is refreshed where it is on it, and tracked as such;
+    // one wholly off it is neither sent nor tracked.
+    #[test]
+    fn updates_are_cut_to_the_screen() {
+        let mut fb = Strict { dims: (1264, 1680), sent: Vec::new() };
+        let mut updating = Vec::new();
+        let rects = vec![rect![10, 20, 110, 220],
+                         rect![-30, 1600, 200, 1700],
+                         rect![1200, -5, 1300, 40],
+                         rect![1264, 0, 1400, 100],
+                         rect![0, -50, 100, 0],
+                         rect![0, 0, 1264, 1680]];
+        send_updates(&mut fb, rects, UpdateMode::Gui, &mut updating);
+        let expected = [rect![10, 20, 110, 220], rect![0, 1600, 200, 1680],
+                        rect![1200, 0, 1264, 40], rect![0, 0, 1264, 1680]];
+        assert_eq!(fb.sent, expected);
+        assert_eq!(updating.iter().map(|u| u.rect).collect::<Vec<Rectangle>>(), expected);
+        assert_eq!(updating.iter().map(|u| u.token).collect::<Vec<u32>>(), [1, 2, 3, 4]);
+    }
+
+    // An update waited for is done with; one drawn over without waiting stays in flight,
+    // for the flash that comes later.
+    #[test]
+    fn updates_not_waited_for_stay() {
+        let fb = Pixmap::new(100, 100, 1);
+        let flying = |mode| vec![UpdateData { token: 1, rect: rect![0, 0, 50, 50], mode, time: Instant::now() },
+                                 UpdateData { token: 2, rect: rect![60, 60, 90, 90], mode, time: Instant::now() }];
+        let tokens = |u: &Vec<UpdateData>| u.iter().map(|d| d.token).collect::<Vec<u32>>();
+        let rect = rect![10, 10, 20, 20];
+
+        let mut updating = flying(UpdateMode::Gui);
+        wait_for_overlapping(&mut updating, &rect, true, UpdateMode::Gui, false, &fb);
+        assert_eq!(tokens(&updating), [2]);
+
+        let mut updating = flying(UpdateMode::Gui);
+        wait_for_overlapping(&mut updating, &rect, true, UpdateMode::Gui, true, &fb);
+        assert_eq!(tokens(&updating), [1, 2]);
+        wait_for_overlapping(&mut updating, &rect, true, UpdateMode::Fast, true, &fb);
+        assert_eq!(tokens(&updating), [2]);
+
+        let mut updating = flying(UpdateMode::Fast);
+        wait_for_overlapping(&mut updating, &rect, true, UpdateMode::Full, true, &fb);
+        assert_eq!(tokens(&updating), [2]);
+
+        // Old enough to be done: gone without a wait, whatever the mode.
+        let mut updating = flying(UpdateMode::Gui);
+        updating[0].time = Instant::now() - MAX_UPDATE_DELAY;
+        wait_for_overlapping(&mut updating, &rect, true, UpdateMode::Gui, true, &fb);
+        assert_eq!(tokens(&updating), [2]);
     }
 }

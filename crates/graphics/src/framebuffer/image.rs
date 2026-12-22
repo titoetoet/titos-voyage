@@ -65,16 +65,18 @@ impl Pixmap {
         Ok(pixmap)
     }
 
+    /// The color at (x, y); white outside the pixmap and where it has no data (`empty`, or
+    /// data shorter than its size): the apps abort on a panic.
     #[inline]
     pub fn get_pixel(&self, x: u32, y: u32) -> Color {
-        if self.data.is_empty() {
+        if x >= self.width || y >= self.height {
             return WHITE;
         }
-        let addr = self.samples * (y * self.width + x) as usize;
+        let addr = self.samples * (y as usize * self.width as usize + x as usize);
         if self.samples == 1 {
-            Color::Gray(self.data[addr])
+            self.data.get(addr).map_or(WHITE, |&v| Color::Gray(v))
         } else {
-            Color::from_rgb(&self.data[addr..addr+3])
+            self.data.get(addr..addr + 3).map_or(WHITE, Color::from_rgb)
         }
     }
 }
@@ -85,8 +87,9 @@ impl Framebuffer for Pixmap {
         if self.samples != 1 || self.data.is_empty() || mask.len() < (width * height) as usize {
             for y in 0..height {
                 for x in 0..width {
-                    let alpha = mask[(y * width + x) as usize] as f32 / 255.0;
-                    self.set_blended_pixel((pt.x + x as i32) as u32, (pt.y + y as i32) as u32, color, alpha);
+                    // A mask shorter than its size covers nothing past its end.
+                    let Some(&a) = mask.get(y as usize * width as usize + x as usize) else { return };
+                    self.set_blended_pixel((pt.x + x as i32) as u32, (pt.y + y as i32) as u32, color, a as f32 / 255.0);
                 }
             }
             return;

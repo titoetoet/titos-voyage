@@ -430,7 +430,7 @@ const ROTATION_SETTLE: std::time::Duration = std::time::Duration::from_millis(12
 
 // Read the accelerometer and forward its orientation changes as
 // the Kobo style EV_MSC:MSC_RAW events understood by `parse_device_events`.
-pub fn accelerometer_events(path: String, raw_sender: Sender<InputEvent>) {
+pub fn accelerometer_events(path: String, raw_sender: crate::input::RawSender) {
     // Debouncing: the last orientation is sent once it held for `ROTATION_SETTLE`.
     let (settle_tx, settle_rx) = mpsc::channel::<(usize, libc::timeval)>();
     thread::spawn(move || {

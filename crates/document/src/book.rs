@@ -73,6 +73,8 @@ pub trait Book: Send {
     fn metadata(&self, key: &str) -> Option<String>;
 
     /// Lays the book out again with `cfg`. Positions don't change; pages do.
+    /// With the layout it already has, nothing is laid out, but a chapter that couldn't be read
+    /// is read again when next gone to: a reader calls this when it opens the book.
     fn set_layout(&mut self, cfg: &LayoutConfig);
     /// The size of a page in pixels.
     fn page_size(&self) -> (f32, f32);
@@ -88,6 +90,10 @@ pub trait Book: Send {
     fn page_at(&mut self, pos: Pos) -> Option<Pos>;
     fn next_page(&mut self, page: Pos) -> Option<Pos>;
     fn previous_page(&mut self, page: Pos) -> Option<Pos>;
+    /// Where `page` ends: the start of the next page of its chapter, or the end of the chapter
+    /// (where the next one starts). Unlike `next_page`, it never lays out another chapter, so
+    /// it's cheap for a page that is shown. `None` when the page itself can't be laid out.
+    fn page_end(&mut self, page: Pos) -> Option<Pos>;
     /// The last call came back empty because something failed (a chapter that couldn't be
     /// read, the engine stopped), not because there was nothing there: not the end of the book.
     fn failed(&mut self) -> bool {
@@ -202,10 +208,29 @@ pub struct ResolvedToc {
 
 impl ResolvedToc {
     pub fn new(book: &mut dyn Book, chapters: Vec<Chapter>) -> ResolvedToc {
-        let entries = book.resolved(&chapters).into_iter()
-                          .map(|(pos, c)| (pos, c.index, c.title.clone()))
-                          .collect();
-        ResolvedToc { chapters, entries }
+        ResolvedToc::with(chapters, |target| Some(book.resolve(target))).unwrap_or_default()
+    }
+
+    /// As `new`, with `resolve` asked for one entry at a time (`Book::resolve`): a thread that
+    /// shares the book takes it for an entry, not for the whole table. `resolve` gives up
+    /// with `None` (the table is no longer wanted), and so does this.
+    pub fn with(chapters: Vec<Chapter>, mut resolve: impl FnMut(&Target) -> Option<Option<Pos>>) -> Option<ResolvedToc> {
+        fn walk(toc: &[Chapter], resolve: &mut dyn FnMut(&Target) -> Option<Option<Pos>>,
+                out: &mut Vec<(Pos, usize, String)>) -> Option<()> {
+            for entry in toc {
+                if let Some(pos) = resolve(&entry.target)? {
+                    out.push((pos, entry.index, entry.title.clone()));
+                }
+                walk(&entry.children, resolve, out)?;
+            }
+            Some(())
+        }
+        let mut entries = Vec::new();
+        walk(&chapters, &mut resolve, &mut entries)?;
+        // Stable, as `Book::resolved`: of an entry and its first child at one position, the
+        // child is the one `chapter` finds.
+        entries.sort_by_key(|(pos, ..)| *pos);
+        Some(ResolvedToc { chapters, entries })
     }
 
     fn keyed(&self) -> Vec<(Pos, usize)> {
@@ -269,5 +294,26 @@ mod tests {
         assert_eq!(entry_relative(&entries, 150, CycleDir::Previous, || None), Some('a'));
         assert_eq!(entry_relative(&entries, 50, CycleDir::Previous, || None), None);
         assert_eq!(entry_relative(&entries, 350, CycleDir::Next, || None), None);
+    }
+
+    #[test]
+    fn table_of_contents_resolved_entry_by_entry() {
+        let entry = |title: &str, pos: Pos, index: usize, children: Vec<Chapter>| Chapter {
+            title: title.to_string(), target: Target::Pos(pos), index, children,
+        };
+        let chapters = vec![entry("One", 0, 1, vec![entry("One A", 0, 2, Vec::new()), entry("Gone", 7, 3, Vec::new())]),
+                            entry("Two", 300, 4, Vec::new())];
+        let mut asked = 0;
+        let toc = ResolvedToc::with(chapters.clone(), |target| {
+            asked += 1;
+            // An entry that leads nowhere is left out.
+            Some(match target { Target::Pos(7) => None, Target::Pos(p) => Some(*p), _ => None })
+        }).unwrap();
+        assert_eq!(asked, 4);
+        assert_eq!(toc.entries().collect::<Vec<_>>(), vec![(0, "One"), (0, "One A"), (300, "Two")]);
+        assert_eq!(toc.chapter(150, 400).map(|(index, title, ..)| (index, title)), Some((2, "One A")));
+        assert_eq!(toc.position(4), Some(300));
+        // Given up on the way: no table.
+        assert!(ResolvedToc::with(chapters, |_| None).is_none());
     }
 }

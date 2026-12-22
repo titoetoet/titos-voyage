@@ -51,6 +51,11 @@ fn make_epub(path: &Path) {
 /// An EPUB of `chapters` (name, XHTML) in `OEBPS/text/`, with a nav for the first two and an
 /// 80×40 black picture at `OEBPS/images/black.png`.
 fn write_epub(path: &Path, chapters: &[(&str, String)]) {
+    write_epub_as(path, chapters, false);
+}
+
+/// `stored`: the chapters aren't compressed, so that a test can damage one (`damage`).
+fn write_epub_as(path: &Path, chapters: &[(&str, String)], stored_chapters: bool) {
     let mut zip = ZipWriter::new(File::create(path).unwrap());
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let deflated = SimpleFileOptions::default();
@@ -85,7 +90,7 @@ fn write_epub(path: &Path, chapters: &[(&str, String)]) {
   <li><a href="text/ch2.xhtml#target">Chapter two</a></li>
 </ol></nav></body></html>"#).unwrap();
     for (name, body) in chapters {
-        zip.start_file(format!("OEBPS/text/{}.xhtml", name), deflated).unwrap();
+        zip.start_file(format!("OEBPS/text/{}.xhtml", name), if stored_chapters { stored } else { deflated }).unwrap();
         zip.write_all(body.as_bytes()).unwrap();
     }
     zip.start_file("OEBPS/images/black.png", stored).unwrap();
@@ -94,6 +99,28 @@ fn write_epub(path: &Path, chapters: &[(&str, String)]) {
         .write_to(&mut Cursor::new(&mut png), ImageFormat::Png).unwrap();
     zip.write_all(&png).unwrap();
     zip.finish().unwrap();
+}
+
+/// Changes `marker` (text of a stored chapter, once in the file) so that the chapter no longer
+/// matches its checksum: it's still listed, with its size, but can't be read.
+fn damage(path: &Path, marker: &str) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let at = bytes.windows(marker.len()).position(|w| w == marker.as_bytes()).expect("no marker");
+    bytes[at] ^= 0x01;
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A book of three chapters whose second can't be read.
+fn open_damaged_book(name: &str) -> (Box<dyn Book>, [String; 3]) {
+    in_assets();
+    let path = std::env::temp_dir().join(format!("book-test-{}-{}.epub", name, std::process::id()));
+    let chapters = [chapter_1(), xhtml("Two", "<p>Unreadable-marker here.</p>\n"),
+                    xhtml("Three", "<h1>Chapter three</h1>\n<p>After the damage.</p>\n")];
+    write_epub_as(&path, &[("ch1", chapters[0].clone()), ("ch2", chapters[1].clone()), ("ch3", chapters[2].clone())], true);
+    damage(&path, "Unreadable-marker");
+    let mut book = book::open(&path).expect("can't open the book");
+    book.set_layout(&layout());
+    (book, chapters)
 }
 
 fn layout() -> LayoutConfig {
@@ -448,4 +475,110 @@ fn the_end_of_the_book_is_no_failure() {
     // No next page: the end, not a chapter that couldn't be read (the reader then marks the
     // book finished).
     assert!(!book.failed());
+}
+
+#[test]
+fn a_page_ends_without_the_next_chapter() {
+    let mut book = open_test_book("page-end");
+    let pages = all_pages(book.as_mut());
+    // Where the next page starts, to the end of the book.
+    for w in pages.windows(2) {
+        assert_eq!(book.page_end(w[0]), Some(w[1]));
+    }
+    assert_eq!(book.page_end(*pages.last().unwrap()), Some(book.end()));
+    assert_eq!(book.page_end(book.end()), None);
+
+    // The last page of a chapter ends where the next chapter starts, and that one isn't laid
+    // out for it (the reader asks before it draws the page): here it can't even be read.
+    let (mut book, chapters) = open_damaged_book("page-end-damaged");
+    let start_2 = chapters[0].len();
+    let mut page = book.page_at(0).unwrap();
+    while let Some(end) = book.page_end(page).filter(|end| *end < start_2) {
+        page = end;
+    }
+    assert!(page > 0 && page < start_2);
+    assert_eq!(book.page_end(page), Some(start_2));
+    assert!(!book.failed());
+}
+
+#[test]
+fn a_chapter_that_cannot_be_read_is_stepped_over() {
+    let (mut book, chapters) = open_damaged_book("damaged");
+    let start_2 = chapters[0].len();
+    let start_3 = start_2 + chapters[1].len();
+    let pages = all_pages(book.as_mut());
+    assert!(!book.failed());
+    // One page stands for the chapter, between its neighbors' pages.
+    let i = pages.iter().position(|p| *p == start_2).expect("no page for the damaged chapter");
+    assert!(pages[i - 1] < start_2);
+    assert_eq!(pages[i + 1], start_3);
+    assert_eq!(book.previous_page(start_3), Some(start_2));
+    assert_eq!(book.previous_page(start_2), Some(pages[i - 1]));
+    // A jump into it (the contents, a link, the scrubber) lands on that page, which says so.
+    assert_eq!(book.page_at(start_2 + chapters[1].len() / 2), Some(start_2));
+    assert_eq!(book.page_end(start_2), Some(start_3));
+    assert_eq!(book.resolve(&Target::Uri("OEBPS/text/ch2.xhtml#target".to_string())), Some(start_2));
+    let text = book.page_words(start_2).iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" ");
+    assert_eq!(text, "This chapter can't be shown.");
+    let pixmap = book.render_page(start_2, 1).expect("no pixmap");
+    assert!(pixmap.data.iter().any(|&v| v < 128), "nothing drawn");
+    assert!(!book.failed());
+    // The chapter after it is read as usual.
+    let text = book.page_words(start_3).iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" ");
+    assert!(text.contains("After the damage."), "{}", text);
+}
+
+/// A chapter that couldn't be read for a moment (the storage away) isn't lost until the book
+/// is laid out anew: it's read again when its page is next rendered (the reader coming to it),
+/// and when a reader opens the book again (the same layout, told again).
+#[test]
+fn a_chapter_that_could_not_be_read_is_read_again() {
+    let marker = "Unreadable-marker";
+    let mut damaged = marker.as_bytes().to_vec();
+    damaged[0] ^= 0x01;
+    let damaged = String::from_utf8(damaged).unwrap();
+    let words = |book: &mut dyn Book, page| book.page_words(page).iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" ");
+    for reopened in [false, true] {
+        let name = if reopened { "unread-reopened" } else { "unread-entered" };
+        let (mut book, chapters) = open_damaged_book(name);
+        let path = std::env::temp_dir().join(format!("book-test-{}-{}.epub", name, std::process::id()));
+        let start_2 = chapters[0].len();
+        let start_3 = start_2 + chapters[1].len();
+        assert_eq!(words(book.as_mut(), start_2), "This chapter can't be shown.");
+        book.render_page(start_2, 1).expect("no pixmap");
+        // The storage is back.
+        damage(&path, &damaged);
+        // The page the reader shows stays the page there is, whatever is asked about it.
+        assert_eq!(words(book.as_mut(), start_2), "This chapter can't be shown.");
+        assert_eq!(book.next_page(start_2), Some(start_3));
+        assert_eq!(book.previous_page(start_3), Some(start_2));
+        if reopened {
+            // The reader closed on that page, the book kept; another reader opens it.
+            book.set_layout(&layout());
+        } else {
+            // The page drawn again: the reader back on it from the next chapter.
+            book.render_page(start_3, 1).expect("no pixmap");
+            book.render_page(start_2, 1).expect("no pixmap");
+        }
+        assert_eq!(words(book.as_mut(), start_2), "Unreadable-marker here.");
+        assert!(!book.failed());
+    }
+}
+
+/// A chapter still unreadable stays one page through those tries.
+#[test]
+fn a_chapter_that_stays_unreadable_stays_one_page() {
+    let (mut book, chapters) = open_damaged_book("unread-still");
+    let start_2 = chapters[0].len();
+    let start_3 = start_2 + chapters[1].len();
+    for _ in 0..3 {
+        book.render_page(start_3, 1).expect("no pixmap");
+        assert_eq!(book.previous_page(start_3), Some(start_2));
+        book.render_page(start_2, 1).expect("no pixmap");
+        assert_eq!(book.next_page(start_2), Some(start_3));
+        book.set_layout(&layout());
+        let text = book.page_words(start_2).iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(text, "This chapter can't be shown.");
+        assert!(!book.failed());
+    }
 }

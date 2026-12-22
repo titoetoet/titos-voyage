@@ -46,6 +46,9 @@ pub enum Action {
     /// Lays the book out at the font size chosen, if no other size came after (the
     /// number the change got).
     ApplyFontSize(usize),
+    /// The reading position is due to be saved (`Reader::position_seen`), and the reader has
+    /// had a quiet moment since.
+    SavePosition,
     Weight(usize),
     LineHeight(f32),
     Theme(ContrastTheme),

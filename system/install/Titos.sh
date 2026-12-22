@@ -14,6 +14,8 @@
 #   on_remove   "Titos" deleted from the Library: don't open Titos at startup any more
 # The work is in installer.sh (system/install/installer.sh, put below by deploy/installer-build.sh),
 # written to /var/tmp and run detached: sh_integration waits for each hook, and the Library with it.
+# A file named TITOS_UNINSTALL at the top of the Kindle's drive: tapping "Titos" removes Titos
+# instead (installer.sh purge).
 # An older sh_integration, without hooks, runs this file itself when it's tapped: same as on_run.
 
 titos_installer() {
@@ -52,6 +54,7 @@ case ${0##*/} in
 		case $1 in
 			install) titos_installer_run install ;;
 			remove) titos_installer_run remove wait ;;
+			purge) titos_installer_run purge wait ;;
 			*) titos_installer_run run ;;
 		esac ;;
 esac

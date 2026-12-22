@@ -190,8 +190,9 @@ pub trait Framebuffer {
     fn draw_alpha_mask(&mut self, mask: &[u8], width: u32, height: u32, pt: Point, color: Color) {
         for y in 0..height {
             for x in 0..width {
-                let alpha = mask[(y * width + x) as usize] as f32 / 255.0;
-                self.set_blended_pixel((pt.x + x as i32) as u32, (pt.y + y as i32) as u32, color, alpha);
+                // A mask shorter than its size covers nothing past its end.
+                let Some(&a) = mask.get(y as usize * width as usize + x as usize) else { return };
+                self.set_blended_pixel((pt.x + x as i32) as u32, (pt.y + y as i32) as u32, color, a as f32 / 255.0);
             }
         }
     }
@@ -240,6 +241,8 @@ pub trait Framebuffer {
             if a < b {
                 self.draw_rectangle(&rect![a, y, b, y + 1], color);
             }
+            // The opaque pixels of the arcs go out a run at a time, the ones outside not at all.
+            let mut run = OpaqueRun::default();
             for x in (rect.min.x..a.max(rect.min.x)).chain(b.min(rect.max.x).max(a)..rect.max.x) {
                 let mut alpha = 1.0;
                 let mut pole = None;
@@ -254,11 +257,23 @@ pub trait Framebuffer {
                 }
                 if let Some((center, radius)) = pole {
                     let v = vec2!((x - center.x) as f32, (y - center.y) as f32) + 0.5;
-                    let angle = v.angle();
-                    let dist = v.length() - radius as f32;
-                    alpha = surface_area(dist, angle);
+                    alpha = disk_coverage(v, radius as f32);
                 }
-                self.set_blended_pixel(x as u32, y as u32, color, alpha);
+                if alpha >= 1.0 {
+                    if let Some(done) = run.push(x) {
+                        self.draw_rectangle(&rect![done.0, y, done.1, y + 1], color);
+                    }
+                    continue;
+                }
+                if let Some(done) = run.take() {
+                    self.draw_rectangle(&rect![done.0, y, done.1, y + 1], color);
+                }
+                if alpha > 0.0 {
+                    self.set_blended_pixel(x as u32, y as u32, color, alpha);
+                }
+            }
+            if let Some(done) = run.take() {
+                self.draw_rectangle(&rect![done.0, y, done.1, y + 1], color);
             }
         }
     }
@@ -335,17 +350,28 @@ pub trait Framebuffer {
                     let small_radius = radius - border_thickness as i32;
                     let mid_radius = 0.5 * (radius as f32 + small_radius as f32);
                     let v = vec2!((x - center.x) as f32, (y - center.y) as f32) + 0.5;
-                    let angle = v.angle();
-                    let dist = v.length();
-                    if dist < mid_radius {
-                        let delta_dist = small_radius as f32 - dist;
-                        alpha = surface_area(delta_dist, angle);
-                        color = color.lerp(border_color, alpha);
-                        alpha = 1.0;
+                    // Squared distances first: no square root for the pixels well outside
+                    // the corner (nothing to draw) or well inside the border (the fill),
+                    // and an angle only for the ones the two arcs cross.
+                    let d2 = v.x * v.x + v.y * v.y;
+                    let (outer, inner) = (radius as f32 + RING, small_radius as f32 - RING);
+                    if d2 > outer * outer {
+                        continue;
+                    }
+                    if inner > 0.0 && d2 < inner * inner {
+                        color = color.lerp(border_color, 0.0);
                     } else {
-                        let delta_dist = dist - radius as f32;
-                        color = border_color;
-                        alpha = surface_area(delta_dist, angle);
+                        let dist = v.length();
+                        if dist < mid_radius {
+                            let delta_dist = small_radius as f32 - dist;
+                            alpha = boundary_coverage(delta_dist, v);
+                            color = color.lerp(border_color, alpha);
+                            alpha = 1.0;
+                        } else {
+                            let delta_dist = dist - radius as f32;
+                            color = border_color;
+                            alpha = boundary_coverage(delta_dist, v);
+                        }
                     }
                 } else if x < rect.min.x + border_thickness as i32 ||
                           x >= rect.max.x - border_thickness as i32 ||
@@ -353,7 +379,9 @@ pub trait Framebuffer {
                           y >= rect.max.y - border_thickness as i32 {
                     color = border_color;
                 }
-                self.set_blended_pixel(x as u32, y as u32, color, alpha);
+                if alpha > 0.0 {
+                    self.set_blended_pixel(x as u32, y as u32, color, alpha);
+                }
             }
         }
     }
@@ -430,12 +458,25 @@ pub trait Framebuffer {
         let rect = Rectangle::from_disk(center, radius);
 
         for y in rect.min.y..rect.max.y {
+            let mut run = OpaqueRun::default();
             for x in rect.min.x..rect.max.x {
                 let v = vec2!((x - center.x) as f32, (y - center.y) as f32) + 0.5;
-                let angle = v.angle();
-                let delta_dist = v.length() - radius as f32;
-                let alpha = surface_area(delta_dist, angle);
-                self.set_blended_pixel(x as u32, y as u32, color, alpha);
+                let alpha = disk_coverage(v, radius as f32);
+                if alpha >= 1.0 {
+                    if let Some(done) = run.push(x) {
+                        self.draw_rectangle(&rect![done.0, y, done.1, y + 1], color);
+                    }
+                    continue;
+                }
+                if let Some(done) = run.take() {
+                    self.draw_rectangle(&rect![done.0, y, done.1, y + 1], color);
+                }
+                if alpha > 0.0 {
+                    self.set_blended_pixel(x as u32, y as u32, color, alpha);
+                }
+            }
+            if let Some(done) = run.take() {
+                self.draw_rectangle(&rect![done.0, y, done.1, y + 1], color);
             }
         }
     }
@@ -458,9 +499,308 @@ pub trait Framebuffer {
     }
 }
 
+// How far from an arc, in pixels, a pixel's center may be for the arc to cross the pixel
+// (half its diagonal, `surface_area`), and a little more: nearer than that, the coverage is
+// computed as it always was; farther, it's 0 or 1 whatever the rounding of the comparison.
+const RING: f32 = std::f32::consts::SQRT_2 / 2.0 + 0.01;
+
+// `surface_area(dist, v.angle())`: the angle (an `atan2`) is only needed, and computed, for a
+// pixel the boundary crosses.
+fn boundary_coverage(dist: f32, v: Vec2) -> f32 {
+    if dist.abs() > RING {
+        if dist.is_sign_positive() { 0.0 } else { 1.0 }
+    } else {
+        surface_area(dist, v.angle())
+    }
+}
+
+// How much of the pixel whose center is at `v` from the center of a disk of this `radius`
+// the disk covers: `surface_area(v.length() - radius, v.angle())`, with squared distances
+// first. Only the pixels of the ring the circle crosses pay for a square root and an `atan2`:
+// a corner of radius r has about r² pixels and 1.4 r of those.
+fn disk_coverage(v: Vec2, radius: f32) -> f32 {
+    let d2 = v.x * v.x + v.y * v.y;
+    let (outer, inner) = (radius + RING, radius - RING);
+    if d2 > outer * outer {
+        return 0.0;
+    }
+    if inner > 0.0 && d2 < inner * inner {
+        return 1.0;
+    }
+    surface_area(v.length() - radius, v.angle())
+}
+
+// The opaque pixels of a row, gathered into runs `[start, end)`: each is one rectangle.
+#[derive(Default)]
+struct OpaqueRun(Option<(i32, i32)>);
+
+impl OpaqueRun {
+    // Adds the pixel `x`. Returns the run before it, when `x` doesn't follow it.
+    fn push(&mut self, x: i32) -> Option<(i32, i32)> {
+        match self.0 {
+            Some((start, end)) if end == x => {
+                self.0 = Some((start, x + 1));
+                None
+            },
+            previous => {
+                self.0 = Some((x, x + 1));
+                previous
+            },
+        }
+    }
+
+    fn take(&mut self) -> Option<(i32, i32)> {
+        self.0.take()
+    }
+}
+
 // The part of row `y` of a rounded `rect` outside the corners (centers `*_c`): [a, b).
 fn straight_span(rect: &Rectangle, y: i32, nw_c: Point, ne_c: Point, se_c: Point, sw_c: Point) -> (i32, i32) {
     let a = if y < nw_c.y { nw_c.x } else if y >= sw_c.y { sw_c.x } else { rect.min.x };
     let b = if y < ne_c.y { ne_c.x } else if y >= se_c.y { se_c.x } else { rect.max.x };
     (a.max(rect.min.x), b.min(rect.max.x))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::{Color, GRAY07};
+    use crate::geom::surface_area;
+
+    // Reads past a pixmap's edges, or of one without data, are white, not another row's
+    // pixel or a panic (an abort in the apps).
+    #[test]
+    fn pixels_outside_a_pixmap_are_white() {
+        let mut gray = Pixmap::new(4, 3, 1);
+        gray.set_pixel(0, 1, BLACK);
+        gray.set_pixel(3, 2, BLACK);
+        assert_eq!(gray.get_pixel(0, 1), BLACK);
+        assert_eq!(gray.get_pixel(3, 2), BLACK);
+        // (4, 0) would be (0, 1) one row down.
+        assert_eq!(gray.get_pixel(4, 0), WHITE);
+        assert_eq!(gray.get_pixel(0, 3), WHITE);
+        assert_eq!(gray.get_pixel(u32::MAX, u32::MAX), WHITE);
+
+        let mut rgb = Pixmap::new(4, 3, 3);
+        rgb.set_pixel(3, 2, BLACK);
+        assert_eq!(rgb.get_pixel(3, 2).gray(), 0);
+        assert_eq!(rgb.get_pixel(4, 2), WHITE);
+        assert_eq!(rgb.get_pixel(3, 3), WHITE);
+
+        assert_eq!(Pixmap::empty(4, 3, 1).get_pixel(1, 1), WHITE);
+        gray.data.truncate(5);
+        assert_eq!(gray.get_pixel(0, 1), BLACK);
+        assert_eq!(gray.get_pixel(1, 1), WHITE);
+        rgb.data.truncate(35);
+        assert_eq!(rgb.get_pixel(3, 2), WHITE);
+    }
+
+    // A pixmap without data, or a mask shorter than its size, draws nothing and leaves the
+    // rest alone, through the trait's own loops and through Pixmap's.
+    #[test]
+    fn short_sources_draw_nothing() {
+        let blank = Pixmap::new(8, 8, 1);
+        for samples in [1, 3] {
+            let mut fb = Pixmap::new(8, 8, samples);
+            let before = fb.data.clone();
+            let empty = Pixmap::empty(4, 4, 1);
+            fb.draw_blended_pixmap(&empty, pt!(2, 2), BLACK);
+            fb.draw_pixmap(&empty, pt!(2, 2));
+            fb.draw_framed_pixmap(&blank, &rect![6, 6, 12, 12], pt!(0, 0));
+            assert_eq!(fb.data, before);
+
+            // 4 × 4 asked for, 6 values given: the first row and half of the second.
+            fb.draw_alpha_mask(&[255; 6], 4, 4, pt!(2, 2), BLACK);
+            let black: Vec<(u32, u32)> = (0..8).flat_map(|y| (0..8).map(move |x| (x, y)))
+                                               .filter(|&(x, y)| fb.get_pixel(x, y).gray() == 0).collect();
+            assert_eq!(black, [(2, 2), (3, 2), (4, 2), (5, 2), (2, 3), (3, 3)]);
+        }
+    }
+
+    // The corners as they were drawn before the squared distances: every pixel of the
+    // rectangle, an `atan2` and a `hypot` for each pixel of a corner, blended whatever the
+    // coverage.
+    fn radii(corners: &CornerSpec) -> (i32, i32, i32, i32) {
+        match *corners {
+            CornerSpec::Uniform(v) => (v, v, v, v),
+            CornerSpec::North(v) => (v, v, 0, 0),
+            CornerSpec::East(v) => (0, v, v, 0),
+            CornerSpec::South(v) => (0, 0, v, v),
+            CornerSpec::West(v) => (v, 0, 0, v),
+            CornerSpec::Detailed { north_west, north_east, south_east, south_west } => (north_west, north_east, south_east, south_west),
+        }
+    }
+
+    fn pole(rect: &Rectangle, corners: &CornerSpec, x: i32, y: i32) -> Option<(Point, i32)> {
+        let (nw, ne, se, sw) = radii(corners);
+        let nw_c = rect.min + nw;
+        let ne_c = pt!(rect.max.x - ne, rect.min.y + ne);
+        let se_c = rect.max - se;
+        let sw_c = pt!(rect.min.x + sw, rect.max.y - sw);
+        if x < nw_c.x && y < nw_c.y {
+            Some((nw_c, nw))
+        } else if x >= ne_c.x && y < ne_c.y {
+            Some((ne_c, ne))
+        } else if x >= se_c.x && y >= se_c.y {
+            Some((se_c, se))
+        } else if x < sw_c.x && y >= sw_c.y {
+            Some((sw_c, sw))
+        } else {
+            None
+        }
+    }
+
+    fn old_rounded_rectangle(fb: &mut Pixmap, rect: &Rectangle, corners: &CornerSpec, color: Color) {
+        for y in rect.min.y..rect.max.y {
+            for x in rect.min.x..rect.max.x {
+                let mut alpha = 1.0;
+                if let Some((center, radius)) = pole(rect, corners, x, y) {
+                    let v = vec2!((x - center.x) as f32, (y - center.y) as f32) + 0.5;
+                    alpha = surface_area(v.length() - radius as f32, v.angle());
+                }
+                fb.set_blended_pixel(x as u32, y as u32, color, alpha);
+            }
+        }
+    }
+
+    fn old_rounded_rectangle_with_border(fb: &mut Pixmap, rect: &Rectangle, corners: &CornerSpec, border: &BorderSpec,
+                                         color: &dyn ColorSource) {
+        let BorderSpec { thickness: border_thickness, color: border_color } = *border;
+        for y in rect.min.y..rect.max.y {
+            for x in rect.min.x..rect.max.x {
+                let mut alpha = 1.0;
+                let mut color = color.color(x, y);
+                if let Some((center, radius)) = pole(rect, corners, x, y) {
+                    let small_radius = radius - border_thickness as i32;
+                    let mid_radius = 0.5 * (radius as f32 + small_radius as f32);
+                    let v = vec2!((x - center.x) as f32, (y - center.y) as f32) + 0.5;
+                    let angle = v.angle();
+                    let dist = v.length();
+                    if dist < mid_radius {
+                        let delta_dist = small_radius as f32 - dist;
+                        alpha = surface_area(delta_dist, angle);
+                        color = color.lerp(border_color, alpha);
+                        alpha = 1.0;
+                    } else {
+                        let delta_dist = dist - radius as f32;
+                        color = border_color;
+                        alpha = surface_area(delta_dist, angle);
+                    }
+                } else if x < rect.min.x + border_thickness as i32 ||
+                          x >= rect.max.x - border_thickness as i32 ||
+                          y < rect.min.y + border_thickness as i32 ||
+                          y >= rect.max.y - border_thickness as i32 {
+                    color = border_color;
+                }
+                fb.set_blended_pixel(x as u32, y as u32, color, alpha);
+            }
+        }
+    }
+
+    fn old_disk(fb: &mut Pixmap, center: Point, radius: i32, color: Color) {
+        let rect = Rectangle::from_disk(center, radius);
+        for y in rect.min.y..rect.max.y {
+            for x in rect.min.x..rect.max.x {
+                let v = vec2!((x - center.x) as f32, (y - center.y) as f32) + 0.5;
+                let alpha = surface_area(v.length() - radius as f32, v.angle());
+                fb.set_blended_pixel(x as u32, y as u32, color, alpha);
+            }
+        }
+    }
+
+    // Not a plain background: a blended pixel shows what was under it.
+    fn canvas(samples: usize) -> Pixmap {
+        let mut fb = Pixmap::new(260, 200, samples);
+        for y in 0..200 {
+            for x in 0..260 {
+                fb.set_pixel(x, y, Color::Gray(((x * 7 + y * 13) % 256) as u8));
+            }
+        }
+        fb
+    }
+
+    fn corner_specs(r: i32) -> Vec<CornerSpec> {
+        vec![CornerSpec::Uniform(r), CornerSpec::North(r), CornerSpec::East(r), CornerSpec::South(r), CornerSpec::West(r),
+             CornerSpec::Detailed { north_west: r, north_east: r / 2, south_east: 0, south_west: r / 3 }]
+    }
+
+    const RADII: [i32; 12] = [0, 1, 2, 3, 4, 5, 8, 13, 21, 34, 50, 90];
+
+    #[test]
+    fn rounded_rectangles_as_before() {
+        for samples in [1, 3] {
+            for r in RADII {
+                for (rect, color) in [(rect![20, 10, 240, 190], BLACK), (rect![31, 17, 229, 198], GRAY07)] {
+                    for corners in corner_specs(r) {
+                        let (mut old, mut new) = (canvas(samples), canvas(samples));
+                        old_rounded_rectangle(&mut old, &rect, &corners, color);
+                        new.draw_rounded_rectangle(&rect, &corners, color);
+                        assert!(old.data == new.data, "radius {} {:?} in {}, {} samples", r, corners, rect, samples);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bordered_rounded_rectangles_as_before() {
+        let gradient = |x: i32, y: i32| Color::Gray(((x + 2 * y) % 256) as u8);
+        for samples in [1, 3] {
+            for r in RADII {
+                for thickness in [1, 2, 3, 7] {
+                    let border = BorderSpec { thickness, color: BLACK };
+                    let rect = rect![20, 10, 240, 190];
+                    for corners in corner_specs(r) {
+                        for uniform in [true, false] {
+                            let (mut old, mut new) = (canvas(samples), canvas(samples));
+                            if uniform {
+                                old_rounded_rectangle_with_border(&mut old, &rect, &corners, &border, &WHITE);
+                                new.draw_rounded_rectangle_with_border(&rect, &corners, &border, &WHITE);
+                            } else {
+                                old_rounded_rectangle_with_border(&mut old, &rect, &corners, &border, &gradient);
+                                new.draw_rounded_rectangle_with_border(&rect, &corners, &border, &gradient);
+                            }
+                            assert!(old.data == new.data, "radius {} border {} {:?}, uniform {}, {} samples",
+                                    r, thickness, corners, uniform, samples);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disks_as_before() {
+        for samples in [1, 3] {
+            for r in [0, 1, 2, 3, 4, 5, 8, 13, 21, 34, 50, 90] {
+                let (mut old, mut new) = (canvas(samples), canvas(samples));
+                old_disk(&mut old, pt!(128, 99), r, BLACK);
+                new.draw_disk(pt!(128, 99), r, BLACK);
+                assert!(old.data == new.data, "radius {}, {} samples", r, samples);
+            }
+        }
+    }
+
+    // Away from the ring the circle crosses, no trigonometry and the same answer.
+    #[test]
+    fn coverage_without_trigonometry() {
+        for radius in [1.0f32, 2.0, 7.0, 30.0, 400.0] {
+            for i in 0..2000 {
+                let v = vec2!((i % 97) as f32 * radius / 60.0 + 0.5, (i / 97) as f32 * radius / 14.0 + 0.5);
+                assert_eq!(disk_coverage(v, radius), surface_area(v.length() - radius, v.angle()), "{:?} {}", v, radius);
+                let dist = v.length() - radius;
+                assert_eq!(boundary_coverage(dist, v), surface_area(dist, v.angle()));
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_runs() {
+        let mut run = OpaqueRun::default();
+        assert_eq!(run.push(3), None);
+        assert_eq!(run.push(4), None);
+        assert_eq!(run.push(9), Some((3, 5)));
+        assert_eq!(run.take(), Some((9, 10)));
+        assert_eq!(run.take(), None);
+    }
 }

@@ -67,8 +67,9 @@ pub struct NoteItem {
 #[derive(Debug, Clone)]
 pub struct WordItem {
     pub word: String,
-    /// The start of its dictionary entry, on one line.
-    pub meaning: String,
+    /// The start of its dictionary entry, on one line: looked up by the popup when the word's
+    /// row is first shown (`fill_meanings`), not for every word each time the lists are made.
+    pub meaning: Option<String>,
     pub location: Pos,
     /// It's in Flashcards.
     pub carded: bool,
@@ -151,13 +152,37 @@ impl ContentsDrawer {
             reader,
         };
         drawer.page = drawer.here_page();
+        drawer.fill_meanings(word_meaning);
         drawer
     }
 
     /// New lists (the pages changed), on the page of where the reader is.
     pub fn set_contents(&mut self, contents: Contents) {
+        // The meanings already looked up are kept.
+        let mut known: Vec<(String, String)> = std::mem::take(&mut self.contents.words).into_iter()
+            .filter_map(|w| w.meaning.map(|m| (w.word, m))).collect();
         self.contents = contents;
+        for w in self.contents.words.iter_mut().filter(|w| w.meaning.is_none()) {
+            if let Some(i) = known.iter().position(|(word, _)| *word == w.word) {
+                w.meaning = Some(known.swap_remove(i).1);
+            }
+        }
         self.page = self.here_page();
+        self.fill_meanings(word_meaning);
+    }
+
+    // The meanings of the words on the page shown, if it's the Words tab's: a dictionary
+    // lookup each, done once, when the row is first to be drawn.
+    fn fill_meanings(&mut self, lookup: impl Fn(&str) -> String) {
+        if self.tab != Tab::Words {
+            return;
+        }
+        for (index, _) in self.visible() {
+            let w = &mut self.contents.words[index];
+            if w.meaning.is_none() {
+                w.meaning = Some(lookup(&w.word));
+            }
+        }
     }
 
     pub fn tab(&self) -> Tab {
@@ -169,6 +194,7 @@ impl ContentsDrawer {
         if self.tab != tab {
             self.tab = tab;
             self.page = self.here_page();
+            self.fill_meanings(word_meaning);
             rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
         }
     }
@@ -368,8 +394,8 @@ impl ContentsDrawer {
             let ww = text_width(fonts, &ROW_BOLD_STYLE, &w.word).min(width - px(60.0));
             draw_icon(fb, "check", px(36.0), pt!(x + ww + px(34.0), row.min.y + px(46.0)), GRAY05);
         }
-        if !w.meaning.is_empty() {
-            draw_text(fb, fonts, &VALUE_STYLE, &w.meaning, x, row.min.y + px(116.0), Some(width), GRAY05);
+        if let Some(meaning) = w.meaning.as_deref().filter(|m| !m.is_empty()) {
+            draw_text(fb, fonts, &VALUE_STYLE, meaning, x, row.min.y + px(116.0), Some(width), GRAY05);
         }
         draw_icon(fb, "trash", px(46.0), bin.center(), GRAY05);
         if !last {
@@ -425,6 +451,7 @@ impl ContentsDrawer {
             _ => return,
         };
         self.page = page;
+        self.fill_meanings(word_meaning);
         let r = rect![self.rect.min.x, self.list_rect().min.y, self.rect.max.x, self.card().max.y];
         rq.add(RenderData::new(self.id, r, UpdateMode::Gui));
     }
@@ -501,6 +528,7 @@ impl ContentsDrawer {
     // An entry is gone: the list (and the count in its tab) is drawn again.
     fn removed(&mut self, rq: &mut RenderQueue) {
         self.page = self.page.min(self.pages() - 1);
+        self.fill_meanings(word_meaning);
         rq.add(RenderData::new(self.id, self.card(), UpdateMode::Gui));
     }
 
@@ -635,6 +663,7 @@ impl View for ContentsDrawer {
         self.reader = rect;
         self.rect = Self::frame(rect);
         self.page = self.page.min(self.pages() - 1);
+        self.fill_meanings(word_meaning);
     }
 
     fn rect(&self) -> &Rectangle { &self.rect }
@@ -643,4 +672,43 @@ impl View for ContentsDrawer {
     fn children_mut(&mut self) -> &mut Vec<Box<dyn View>> { &mut self.children }
     fn id(&self) -> Id { self.id }
     fn view_id(&self) -> Option<ViewId> { Some(ViewId::TableOfContents) }
+}
+
+/// The start of a word's meaning in the dictionaries, on one line (empty: not found).
+fn word_meaning(word: &str) -> String {
+    crate::dictionary::lookup(word).first()
+        .map(|e| crate::dictionary::card_meaning(e).split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn meanings_are_looked_up_for_the_rows_shown_only() {
+        let words = (0..20).map(|i| WordItem { word: format!("word{}", i), meaning: None, location: i, carded: false }).collect();
+        let contents = Contents { words, ..Default::default() };
+        let mut drawer = ContentsDrawer::new(rect![0, 0, 1264, 1680], Tab::Chapters, contents);
+        // Another tab: no word is looked up.
+        assert!(drawer.contents.words.iter().all(|w| w.meaning.is_none()));
+
+        let asked = RefCell::new(Vec::new());
+        let lookup = |w: &str| { asked.borrow_mut().push(w.to_string()); format!("meaning of {}", w) };
+        drawer.tab = Tab::Words;
+        drawer.fill_meanings(&lookup);
+        let per_page = drawer.per_page();
+        assert!(per_page < 20);
+        assert_eq!(asked.borrow().len(), per_page);
+        assert_eq!(drawer.contents.words[0].meaning.as_deref(), Some("meaning of word0"));
+        assert!(drawer.contents.words[per_page].meaning.is_none());
+        // Shown again: not asked again. The next page: its rows.
+        drawer.fill_meanings(&lookup);
+        assert_eq!(asked.borrow().len(), per_page);
+        drawer.page = 1;
+        drawer.fill_meanings(&lookup);
+        assert_eq!(asked.borrow().len(), 2 * per_page);
+        assert_eq!(asked.borrow()[per_page], format!("word{}", per_page));
+    }
 }

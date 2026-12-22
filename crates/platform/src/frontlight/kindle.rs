@@ -27,7 +27,7 @@ use std::thread;
 use anyhow::Error;
 use crate::device::CURRENT_DEVICE;
 use crate::kindle::lipc;
-use super::{Frontlight, LightLevels};
+use super::{Frontlight, LightLevels, LightReader};
 
 const LEVEL_MAX: f32 = 24.0;
 // The Voyage's white LEDs (KOReader's `fl_intensity_files`).
@@ -36,8 +36,8 @@ const VOYAGE_BACKLIGHT: &str = "/sys/class/backlight/max77696-bl/brightness";
 pub struct KindleFrontlight {
     intensity: f32,
     warmth: f32,
-    // powerd's automatic brightness is on.
-    auto: bool,
+    // powerd's automatic brightness is on; not asked yet (`KindleFrontlight::lazy`): `None`.
+    auto: Option<bool>,
     // No intensity was set yet: the first one is the saved one, set at startup.
     startup: bool,
     // Levels are sent to powerd from this thread: dragging a slider doesn't wait for
@@ -83,10 +83,27 @@ fn to_level(percent: f32) -> i64 {
 
 /// The level of `property` in percent, or `cached` when it can't be read or matches.
 fn current_percent(property: &str, cached: f32) -> f32 {
-    match lipc::get_int(lipc::POWERD, property) {
-        Ok(level) if level != to_level(cached) => level.clamp(0, LEVEL_MAX as i64) as f32 / LEVEL_MAX * 100.0,
+    percent_or_cached(lipc::get_int(lipc::POWERD, property).ok(), cached)
+}
+
+fn percent_or_cached(level: Option<i64>, cached: f32) -> f32 {
+    match level {
+        Some(level) if level != to_level(cached) => level.clamp(0, LEVEL_MAX as i64) as f32 / LEVEL_MAX * 100.0,
         _ => cached,
     }
+}
+
+// powerd's levels and automatic brightness, each `lipc-get-prop` on its own thread: they
+// take the time of one, not of three in a row. `auto`: as last known, `None` not to ask.
+fn read_powerd(cached: LightLevels, auto: Option<bool>) -> (LightLevels, Option<bool>) {
+    thread::scope(|scope| {
+        let warmth = CURRENT_DEVICE.has_natural_light()
+                                   .then(|| scope.spawn(|| current_percent("currentAmberLevel", cached.warmth)));
+        let auto = auto.map(|known| scope.spawn(move || lipc::get_int(lipc::POWERD, "flAuto").map_or(known, |v| v != 0)));
+        let intensity = current_percent("flIntensity", cached.intensity);
+        (LightLevels { intensity, warmth: warmth.and_then(|h| h.join().ok()).unwrap_or(cached.warmth) },
+         auto.map(|h| h.join().unwrap_or(false)))
+    })
 }
 
 impl KindleFrontlight {
@@ -101,7 +118,14 @@ impl KindleFrontlight {
         if auto {
             println!("powerd's automatic brightness is on.");
         }
-        Ok(KindleFrontlight { intensity, warmth, auto, startup: true, worker: spawn_worker() })
+        Ok(KindleFrontlight { intensity, warmth, auto: Some(auto), startup: true, worker: spawn_worker() })
+    }
+
+    /// Without asking powerd anything yet (an app's Quick Panel opens with it): `intensity`
+    /// and `warmth` are what's shown until a `reader` has run, and the automatic brightness,
+    /// not known, is turned off by the first level set by hand, as it must be when it's on.
+    pub fn lazy(intensity: f32, warmth: f32) -> KindleFrontlight {
+        KindleFrontlight { intensity, warmth, auto: None, startup: false, worker: spawn_worker() }
     }
 
     /// Past the start of Titos (an app's): the first level set by hand is applied whatever it is.
@@ -114,13 +138,15 @@ impl KindleFrontlight {
 impl Frontlight for KindleFrontlight {
     fn set_intensity(&mut self, intensity: f32) {
         let startup = std::mem::replace(&mut self.startup, false);
-        if self.auto {
+        if self.auto != Some(false) {
             // The saved level, at startup: powerd's automatic brightness decides.
             if startup && to_level(intensity) == to_level(self.intensity) {
                 return;
             }
-            set_powerd_int("flAuto", 0);
-            self.auto = false;
+            if CURRENT_DEVICE.has_lightsensor() || self.auto == Some(true) {
+                set_powerd_int("flAuto", 0);
+            }
+            self.auto = Some(false);
         }
         self.worker.send(("flIntensity", to_level(intensity))).ok();
         self.intensity = intensity;
@@ -136,13 +162,24 @@ impl Frontlight for KindleFrontlight {
     // Read back from powerd, like the browser's quick settings: powerd may have changed the
     // levels on its own (wake-up, Amazon UI…). The cached value is kept when it's at the same level.
     fn levels(&self) -> LightLevels {
-        LightLevels {
-            intensity: current_percent("flIntensity", self.intensity),
-            warmth: if CURRENT_DEVICE.has_natural_light() {
-                current_percent("currentAmberLevel", self.warmth)
-            } else {
-                self.warmth
-            },
+        read_powerd(LightLevels { intensity: self.intensity, warmth: self.warmth }, None).0
+    }
+
+    fn cached(&self) -> (LightLevels, Option<bool>) {
+        (LightLevels { intensity: self.intensity, warmth: self.warmth },
+         CURRENT_DEVICE.has_lightsensor().then(|| self.auto.unwrap_or(false)))
+    }
+
+    fn reader(&self) -> Option<LightReader> {
+        let (levels, auto) = self.cached();
+        Some(Box::new(move || read_powerd(levels, auto)))
+    }
+
+    fn sync(&mut self, levels: LightLevels, auto: Option<bool>) {
+        self.intensity = levels.intensity;
+        self.warmth = levels.warmth;
+        if auto.is_some() {
+            self.auto = auto;
         }
     }
 
@@ -152,7 +189,7 @@ impl Frontlight for KindleFrontlight {
         if !CURRENT_DEVICE.has_lightsensor() {
             return None;
         }
-        Some(lipc::get_int(lipc::POWERD, "flAuto").map_or(self.auto, |v| v != 0))
+        Some(lipc::get_int(lipc::POWERD, "flAuto").map_or(self.auto.unwrap_or(false), |v| v != 0))
     }
 
     fn set_auto(&mut self, on: bool) {
@@ -160,14 +197,24 @@ impl Frontlight for KindleFrontlight {
             return;
         }
         set_powerd_int("flAuto", on as i64);
-        self.auto = on;
+        self.auto = Some(on);
         self.startup = false;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::to_level;
+    use super::{percent_or_cached, to_level};
+
+    // The cached percent is kept when powerd is at its level (no rounding back and forth),
+    // or can't be asked.
+    #[test]
+    fn read_back_levels() {
+        assert_eq!(percent_or_cached(Some(12), 51.0), 51.0);
+        assert_eq!(percent_or_cached(Some(24), 51.0), 100.0);
+        assert_eq!(percent_or_cached(Some(40), 0.0), 100.0);
+        assert_eq!(percent_or_cached(None, 37.5), 37.5);
+    }
 
     #[test]
     fn percent_to_level() {

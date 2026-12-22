@@ -17,13 +17,14 @@
 //! `light.intensity`, `light.warmth`), which Titos reads when it starts again.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use crate::color::{BLACK, WHITE, GRAY06, GRAY08, GRAY09, GRAY10, GRAY11, GRAY12, GRAY13, GRAY14};
 use crate::context::Context;
 use crate::device::CURRENT_DEVICE;
 use crate::font::{Fonts, Style};
 use crate::framebuffer::{Framebuffer, UpdateMode};
-use crate::frontlight::{level_to_percent, percent_to_level, Frontlight, LEVEL_MAX};
+use crate::frontlight::{level_to_percent, percent_to_level, Frontlight, LightLevels, LEVEL_MAX};
 use crate::geom::{BorderSpec, CornerSpec, Dir, Point, Rectangle};
 use crate::gesture::GestureEvent;
 use crate::input::{DeviceEvent, FingerStatus};
@@ -245,6 +246,8 @@ pub struct QuickPanel {
     has_warmth: bool,
     // powerd's automatic brightness; None without one (emulator).
     auto_bright: Option<bool>,
+    // The light was set here: what the device said before that is out of date.
+    light_touched: bool,
     active_slider: Option<usize>,
     // While dragging, the knob follows the finger (the level still moves by whole steps).
     drag_x: i32,
@@ -263,7 +266,13 @@ impl QuickPanel {
     /// The levels are read back from `frontlight` (on the Kindle, from powerd: it turns the
     /// light back on by itself, whatever the settings say).
     pub fn new(width: &Rectangle, top: i32, setup: Setup, frontlight: &dyn Frontlight) -> QuickPanel {
-        let levels = frontlight.levels();
+        let (levels, auto) = frontlight.levels_and_auto();
+        QuickPanel::with_light(width, top, setup, levels, auto)
+    }
+
+    /// As `new`, with levels and an automatic brightness already known (`set_light` when
+    /// better ones come).
+    pub fn with_light(width: &Rectangle, top: i32, setup: Setup, levels: LightLevels, auto: Option<bool>) -> QuickPanel {
         let now = widgets::now_playing();
         let mut display = vec![Tile::AutoBright];
         if setup.auto_rotate.is_some() {
@@ -280,7 +289,8 @@ impl QuickPanel {
             touch_lock: setup.touch_lock,
             levels: [percent_to_level(levels.intensity), percent_to_level(levels.warmth)],
             has_warmth: CURRENT_DEVICE.has_natural_light(),
-            auto_bright: frontlight.auto(),
+            auto_bright: auto,
+            light_touched: false,
             active_slider: None,
             drag_x: 0,
             has_now: now.is_some(),
@@ -303,6 +313,35 @@ impl QuickPanel {
 
     pub fn levels(&self) -> [u32; 2] {
         self.levels
+    }
+
+    /// The light as just read from the device, when the panel opened with what was last
+    /// known. Returns what to draw again; nothing once the light was set from the panel.
+    pub fn set_light(&mut self, levels: LightLevels, auto: Option<bool>) -> Vec<Rectangle> {
+        let mut rects = Vec::new();
+        if !self.takes_light() {
+            return rects;
+        }
+        let fresh = [percent_to_level(levels.intensity), percent_to_level(levels.warmth)];
+        for index in 0..2 {
+            if fresh[index] != self.levels[index] {
+                self.levels[index] = fresh[index];
+                if index < self.sliders_count() {
+                    rects.push(self.slider_row(index));
+                }
+            }
+        }
+        if auto != self.auto_bright {
+            self.auto_bright = auto;
+            rects.push(self.tiles_area());
+        }
+        rects
+    }
+
+    /// Whether a read of the light started when the panel opened still says what the light
+    /// is: not once the sliders or the switch were touched (it is older than the touch).
+    pub fn takes_light(&self) -> bool {
+        !(self.light_touched || self.active_slider.is_some())
     }
 
     fn sliders_count(&self) -> usize {
@@ -466,6 +505,7 @@ impl QuickPanel {
             return false;
         }
         self.levels[index] = level;
+        self.light_touched = true;
         let percent = level_to_percent(level);
         if index == 0 {
             frontlight.set_intensity(percent);
@@ -595,6 +635,7 @@ impl QuickPanel {
                     };
                     frontlight.set_auto(!on);
                     self.auto_bright = Some(!on);
+                    self.light_touched = true;
                 },
             }
             resp.redraw(self.tiles_area(), UpdateMode::Gui);
@@ -935,12 +976,28 @@ pub struct QuickPanelView {
     children: Vec<Box<dyn View>>,
     light_changed: bool,
     settings_changed: bool,
+    // The light read from the device on a thread, on its way (`Event::WakeUp` says it's in).
+    light: Option<Receiver<(LightLevels, Option<bool>)>>,
 }
 
 impl QuickPanelView {
     /// Under the status bar of an app whose screen is `rect`.
-    pub fn new(rect: &Rectangle, context: &mut Context) -> QuickPanelView {
+    /// Nothing is asked of powerd before the panel shows: it opens with the light as last
+    /// known (saved by Titos, the first time) and corrects its rows when the device's
+    /// answer comes, through `hub`.
+    pub fn new(rect: &Rectangle, hub: &Hub, context: &mut Context) -> QuickPanelView {
         context.use_device_frontlight();
+        let (levels, auto) = context.frontlight.cached();
+        let light = context.frontlight.reader().map(|read| {
+            let (tx, rx) = mpsc::channel();
+            let hub = hub.clone();
+            thread::spawn(move || {
+                if tx.send(read()).is_ok() {
+                    hub.send(Event::WakeUp).ok();
+                }
+            });
+            rx
+        });
         let setup = Setup {
             wifi: wifi_on(),
             bluetooth: bluetooth_state(),
@@ -952,8 +1009,8 @@ impl QuickPanelView {
         };
         // Over the status bar: the header shows the time and the battery.
         let top = rect.min.y;
-        let panel = QuickPanel::new(rect, top, setup, context.frontlight.as_ref());
-        QuickPanelView { id: ID_FEEDER.next(), panel, children: Vec::new(), light_changed: false, settings_changed: false }
+        let panel = QuickPanel::with_light(rect, top, setup, levels, auto);
+        QuickPanelView { id: ID_FEEDER.next(), panel, children: Vec::new(), light_changed: false, settings_changed: false, light }
     }
 
     fn save(&self, edits: &[(&[&str], toml::Value)], hub: &Hub) {
@@ -1036,6 +1093,22 @@ impl View for QuickPanelView {
                 self.close(hub);
                 true
             },
+            // The device's answer about the light is in (an app's own `WakeUp` goes on).
+            Event::WakeUp => {
+                let Some(fresh) = self.light.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
+                self.light = None;
+                // Older than a touch on the sliders: neither the rows nor the last known
+                // levels take it (they'd go back to what the light was before the touch).
+                if !self.panel.takes_light() {
+                    return false;
+                }
+                let (levels, auto) = fresh;
+                context.frontlight.sync(levels, auto);
+                for rect in self.panel.set_light(levels, auto) {
+                    rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
+                }
+                true
+            },
             // The clock ticks, or the player (Audiobooks itself) moved on: what plays.
             Event::ClockTick | Event::Update(_) => {
                 for rect in [self.panel.refresh_now_playing(), self.panel.refresh_clock()].into_iter().flatten() {
@@ -1078,11 +1151,11 @@ impl View for QuickPanelView {
 
 /// Opens the panel in `app` when `evt` asks for it (and it isn't open yet). Returns whether
 /// the event was taken.
-pub fn open_in(app: &mut dyn View, evt: &Event, rq: &mut RenderQueue, context: &mut Context) -> bool {
+pub fn open_in(app: &mut dyn View, evt: &Event, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) -> bool {
     if !opens_panel(evt, app.rect()) || app.children().iter().any(|c| c.as_ref().is::<QuickPanelView>()) {
         return false;
     }
-    let view = QuickPanelView::new(&app.rect().clone(), context);
+    let view = QuickPanelView::new(&app.rect().clone(), hub, context);
     rq.add(RenderData::new(view.id(), *view.rect(), UpdateMode::Gui));
     app.children_mut().push(Box::new(view) as Box<dyn View>);
     true
@@ -1139,6 +1212,32 @@ mod tests {
     }
 
     // The gear of the header opens Settings, in Titos' panel only.
+    // The panel opened with the light as last known; the device's answer moves the rows
+    // that differ, unless the light was set from the panel meanwhile.
+    #[test]
+    fn late_light_levels() {
+        let mut p = panel(false);
+        assert!(p.set_light(LightLevels { intensity: 50.0, warmth: 0.0 }, None).is_empty());
+        let rects = p.set_light(LightLevels { intensity: 100.0, warmth: 0.0 }, None);
+        assert_eq!(rects, vec![p.slider_row(0)]);
+        assert_eq!(p.levels()[0], LEVEL_MAX);
+        let rects = p.set_light(LightLevels { intensity: 100.0, warmth: 0.0 }, Some(true));
+        assert_eq!(rects, vec![p.tiles_area()]);
+        assert_eq!(p.auto_bright, Some(true));
+
+        // A step by hand: what the device said before it doesn't count any more.
+        let mut light = LightLevels { intensity: 50.0, warmth: 0.0 };
+        let mut p = panel(false);
+        assert!(p.takes_light());
+        let (minus, _) = p.step_buttons(0);
+        p.gesture(&GestureEvent::Tap(minus.center()), &mut light);
+        // (Nor for the frontlight's last known levels: the view asks before `sync`.)
+        assert!(!p.takes_light());
+        let level = p.levels()[0];
+        assert!(p.set_light(LightLevels { intensity: 100.0, warmth: 0.0 }, None).is_empty());
+        assert_eq!(p.levels()[0], level);
+    }
+
     #[test]
     fn gear_opens_settings() {
         let setup = Setup { wifi: true, bluetooth: Some(false), auto_rotate: None,

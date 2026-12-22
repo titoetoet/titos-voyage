@@ -10,13 +10,15 @@
 //! `update` downloads the lists and keeps what Titos can use in `adblock.json` (in Titos'
 //! folder, next to `adblock.toml`, the switch and the lists); the raw lists aren't kept.
 //! `Engine` is that file ready to match: hosts and the simple selectors (`.class`, `#id`,
-//! nearly all of a list's) in hash sets, the rest in short lists.
+//! nearly all of a list's) in hash sets, the address patterns by a piece of their text (`Rules`),
+//! the rest in short lists.
 
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
+use fxhash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 pub const CONFIG_FILE: &str = "adblock.toml";
@@ -401,42 +403,52 @@ fn separator(c: u8) -> bool {
     !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b'%'))
 }
 
-/// `pat` (lower case, with `*` and `^`) matches `url` from `at`; `end`: up to its end.
-fn match_at(pat: &[u8], url: &[u8], at: usize, end: bool) -> bool {
-    match pat.first() {
-        None => !end || at == url.len(),
-        Some(b'*') => (at..=url.len()).any(|i| match_at(&pat[1..], url, i, end)),
-        Some(b'^') => {
-            if at == url.len() {
-                // `^` also matches the end of the address.
-                match_at(&pat[1..], url, at, end) && pat[1..].iter().all(|&c| c == b'*' || c == b'^')
-            } else {
-                separator(url[at]) && match_at(&pat[1..], url, at + 1, end)
-            }
-        },
-        Some(&c) => at < url.len() && url[at] == c && match_at(&pat[1..], url, at + 1, end),
+/// `pat` (lower case, with `*` and `^`) matches `url` from `at` (or from there on, `anywhere`);
+/// `end`: up to its end. When a part doesn't match, only the last `*` takes one more character:
+/// the parts before it are as far left as they can be. So at most `pat` × `url` steps, whatever
+/// the number of `*`.
+fn match_at(pat: &[u8], url: &[u8], mut at: usize, end: bool, anywhere: bool) -> bool {
+    let mut i = 0;
+    // After the last `*`: where the pattern goes on, and from where in the address.
+    let mut star = anywhere.then_some((0, at));
+    loop {
+        let matched = match pat.get(i) {
+            None if !end || at == url.len() => return true,
+            None => false,
+            Some(b'*') => {
+                i += 1;
+                star = Some((i, at));
+                continue;
+            },
+            // `^` also matches the end of the address. Any other character left: no `*` makes
+            // the address longer.
+            Some(_) if at == url.len() => return pat[i..].iter().all(|&c| c == b'*' || c == b'^'),
+            Some(b'^') => separator(url[at]),
+            Some(&c) => url[at] == c,
+        };
+        if matched {
+            i += 1;
+            at += 1;
+        } else if let Some((after, from)) = star.as_mut().filter(|(_, from)| *from < url.len()) {
+            *from += 1;
+            (i, at) = (*after, *from);
+        } else {
+            return false;
+        }
     }
 }
 
 impl Pattern {
-    /// The longest run of letters and digits: an address without it can't match.
-    fn key(&self) -> &str {
-        self.text.split(|c: char| !c.is_ascii_alphanumeric()).max_by_key(|s| s.len()).unwrap_or("")
-    }
-
     fn matches(&self, url: &str, host_start: usize, host_end: usize) -> bool {
         let pat = self.text.as_bytes();
         let u = url.as_bytes();
         if self.domain {
             // At the start of the host or of one of its labels.
-            let mut starts = vec![host_start];
-            starts.extend(url[host_start..host_end].match_indices('.').map(|(i, _)| host_start + i + 1));
-            starts.into_iter().any(|i| match_at(pat, u, i, self.end))
-        } else if self.start {
-            match_at(pat, u, 0, self.end)
+            std::iter::once(host_start)
+                .chain(url[host_start..host_end].match_indices('.').map(|(i, _)| host_start + i + 1))
+                .any(|i| match_at(pat, u, i, self.end, false))
         } else {
-            let first = pat.iter().position(|&c| c == b'*' || c == b'^').map_or(pat, |i| &pat[..i]);
-            (0..u.len()).filter(|&i| first.is_empty() || u[i..].starts_with(first)).any(|i| match_at(pat, u, i, self.end))
+            match_at(pat, u, 0, self.end, !self.start)
         }
     }
 
@@ -447,13 +459,58 @@ impl Pattern {
     }
 }
 
+/// A piece of an address, `GRAM` characters.
+type Gram = [u8; GRAM];
+const GRAM: usize = 4;
+
+/// The pieces of `text` without a wildcard: an address without one of them can't match.
+fn grams(text: &str) -> impl Iterator<Item = Gram> + '_ {
+    text.as_bytes().windows(GRAM).filter(|w| !w.contains(&b'*') && !w.contains(&b'^'))
+        .map(|w| w.try_into().unwrap())
+}
+
+/// Patterns, found by a piece of their text: a list has tens of thousands of them, and each
+/// picture of a page is looked up.
+struct Rules {
+    patterns: Vec<Pattern>,
+    /// For each pattern the piece that the fewest have, sorted, and its index.
+    by_gram: Vec<(Gram, u32)>,
+    /// The few without a piece long enough: always tried.
+    others: Vec<u32>,
+}
+
+impl Rules {
+    fn new(patterns: Vec<Pattern>) -> Rules {
+        let mut counts: FxHashMap<Gram, u32> = FxHashMap::default();
+        for gram in patterns.iter().flat_map(|p| grams(&p.text)) {
+            *counts.entry(gram).or_default() += 1;
+        }
+        let (mut by_gram, mut others) = (Vec::with_capacity(patterns.len()), Vec::new());
+        for (i, p) in patterns.iter().enumerate() {
+            match grams(&p.text).min_by_key(|g| counts[g]) {
+                Some(gram) => by_gram.push((gram, i as u32)),
+                None => others.push(i as u32),
+            }
+        }
+        by_gram.sort_unstable();
+        Rules { patterns, by_gram, others }
+    }
+
+    /// The patterns that may match `url` (lower case).
+    fn candidates<'a>(&'a self, url: &'a str) -> impl Iterator<Item = &'a Pattern> + 'a {
+        url.as_bytes().windows(GRAM).flat_map(|w| {
+            let first = self.by_gram.partition_point(|(g, _)| g.as_slice() < w);
+            self.by_gram[first..].iter().take_while(move |(g, _)| g.as_slice() == w).map(|(_, i)| i)
+        }).chain(&self.others).map(|&i| &self.patterns[i as usize])
+    }
+}
+
 /// The filters ready to match.
 pub struct Engine {
     block_hosts: HashSet<String>,
     allow_hosts: HashSet<String>,
-    // With their keys.
-    block: Vec<(String, Pattern)>,
-    allow: Vec<(String, Pattern)>,
+    block: Rules,
+    allow: Rules,
     no_hiding: Vec<String>,
     no_generic: Vec<String>,
     hide_classes: HashSet<String>,
@@ -478,12 +535,11 @@ pub struct Hiding<'a> {
 
 impl Engine {
     pub fn new(f: Filters) -> Engine {
-        let keyed = |v: Vec<Pattern>| v.into_iter().map(|p| (p.key().to_string(), p)).collect();
         Engine {
             block_hosts: f.block_hosts.into_iter().collect(),
             allow_hosts: f.allow_hosts.into_iter().collect(),
-            block: keyed(f.block),
-            allow: keyed(f.allow),
+            block: Rules::new(f.block),
+            allow: Rules::new(f.allow),
             no_hiding: f.no_hiding,
             no_generic: f.no_generic,
             hide_classes: f.hide_classes.into_iter().collect(),
@@ -514,8 +570,8 @@ impl Engine {
         let third = site(host) != site(&page_host);
         let host_start = url_l.find("://").map_or(0, |i| i + 3);
         let host_end = host_start + url_l[host_start..].find(['/', '?', '#', ':']).unwrap_or(url_l.len() - host_start);
-        let matching = |list: &[(String, Pattern)]| list.iter().any(|(key, p)| {
-            url_l.contains(key.as_str()) && p.applies(&page_host, third) && p.matches(&url_l, host_start, host_end)
+        let matching = |rules: &Rules| rules.candidates(&url_l).any(|p| {
+            p.applies(&page_host, third) && p.matches(&url_l, host_start, host_end)
         });
         let blocked = in_set(host, &self.block_hosts) || matching(&self.block);
         blocked && !(in_set(host, &self.allow_hosts) || matching(&self.allow))
@@ -558,7 +614,7 @@ pub fn download(lists: &[String]) -> Result<Filters, String> {
     let mut errors = Vec::new();
     for url in lists {
         let output = Command::new("curl")
-            .args(["-sSL", "--fail", "-m", "120", "--connect-timeout", "15", "--compressed"])
+            .args(["-sSL", "--fail", "-m", "120", "--connect-timeout", "15", "--compressed", "--proto", "=https,http"])
             .args(["--max-filesize", &MAX_LIST_SIZE.to_string()])
             .arg(url)
             .output();
@@ -695,11 +751,88 @@ mod tests {
     fn matches_patterns() {
         let p = parse_pattern("||a.com^").unwrap();
         assert!(p.matches("https://a.com", 8, 13));
-        assert!(match_at(b"a^b", b"a/b", 0, false));
-        assert!(!match_at(b"a^b", b"a.b", 0, false));
+        assert!(match_at(b"a^b", b"a/b", 0, false, false));
+        assert!(!match_at(b"a^b", b"a.b", 0, false, false));
         assert_eq!(site("www.vnexpress.net"), "vnexpress.net");
         assert_eq!(site("img.news.com.vn"), "news.com.vn");
         assert_eq!(host_of("https://User@Ex.com:8080/a?b"), "Ex.com");
         assert_eq!(list_name(DEFAULT_LISTS[1]), "abpvn");
+    }
+
+    /// What `match_at` says, by trying everything: slow, but plain to see.
+    fn tries_all(pat: &[u8], url: &[u8], at: usize, end: bool) -> bool {
+        match pat.first() {
+            None => !end || at == url.len(),
+            Some(b'*') => (at..=url.len()).any(|i| tries_all(&pat[1..], url, i, end)),
+            Some(b'^') if at == url.len() => pat.iter().all(|&c| c == b'*' || c == b'^'),
+            Some(&c) => at < url.len() && (if c == b'^' { separator(url[at]) } else { url[at] == c })
+                        && tries_all(&pat[1..], url, at + 1, end),
+        }
+    }
+
+    fn random(seed: &mut u32, max: u32) -> u32 {
+        *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (*seed >> 16) % max
+    }
+
+    #[test]
+    fn wildcards_match_as_before() {
+        let mut seed = 7;
+        for _ in 0..50_000 {
+            let mut text = |chars: &[u8], max| -> Vec<u8> {
+                (0..random(&mut seed, max)).map(|_| chars[random(&mut seed, chars.len() as u32) as usize]).collect()
+            };
+            let (pat, url) = (text(b"ab*^", 7), text(b"ab/", 10));
+            for end in [false, true] {
+                assert_eq!(match_at(&pat, &url, 0, end, false), tries_all(&pat, &url, 0, end), "{:?} {:?}", pat, url);
+                assert_eq!(match_at(&pat, &url, 0, end, true), (0..=url.len()).any(|i| tries_all(&pat, &url, i, end)),
+                           "{:?} {:?}", pat, url);
+            }
+        }
+    }
+
+    #[test]
+    fn many_wildcards_stay_fast() {
+        let mut f = Filters::default();
+        f.add_rule(&format!("/{}x.gif|", "aaa*".repeat(30)));
+        f.add_rule(&format!("||e.com/{}^x", "a*".repeat(30)));
+        assert_eq!(f.block.len(), 2);
+        let e = Engine::new(f);
+        let started = std::time::Instant::now();
+        assert!(!e.blocks(&format!("https://e.com/{}.gif", "a".repeat(2000)), "https://news.vn/"));
+        assert!(e.blocks(&format!("https://e.com/{}x.gif", "a".repeat(2000)), "https://news.vn/"));
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_large_list_stays_fast() {
+        let mut seed = 3;
+        let mut word = || (0..8).map(|_| (b'a' + random(&mut seed, 26) as u8) as char).collect::<String>();
+        let mut list = String::new();
+        for i in 0..50_000 {
+            list.push_str(&match i % 4 {
+                0 => format!("/{}/{}-\n", word(), word()),
+                1 => format!("||{}.com/{}^\n", word(), word()),
+                2 => format!("-{}-*.gif$domain={}.vn\n", word(), word()),
+                _ => format!("@@/{}.js?{}=\n", word(), word()),
+            });
+        }
+        list.push_str("/the-one-ad/*.png\n@@/the-one-ad/good.png\n-a1^b2-\n");
+        let mut f = Filters::default();
+        assert_eq!(f.add_list(&list), 50_003);
+        let e = Engine::new(f);
+        assert_eq!(e.block.others.len(), 1);
+        // Each address meets a handful of rules, not the whole list.
+        let url = "https://img.news.vn/2026/12/22/a-picture-of-the-day-1200x800.jpg?w=680&h=0&q=100&dpr=1";
+        assert!(e.block.candidates(url).count() < 100, "{}", e.block.candidates(url).count());
+        let started = std::time::Instant::now();
+        for i in 0..200 {
+            let page = "https://news.vn/";
+            assert!(!e.blocks(&format!("{}&n={}", url, i), page));
+            assert!(e.blocks(&format!("https://x.vn/the-one-ad/{}.png", i), page));
+            assert!(!e.blocks("https://x.vn/the-one-ad/good.png", page));
+            assert!(e.blocks("https://x.vn/p-a1/b2-.png", page));
+        }
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 }

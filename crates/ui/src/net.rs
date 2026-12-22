@@ -6,7 +6,9 @@
 //! resolve host"). `ensure_online` turns Wi-Fi on again and waits for the connection first,
 //! unless Wi-Fi was turned off on purpose (Titos' `wifi` setting).
 
-use std::process::Command;
+use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -76,4 +78,133 @@ pub fn ensure_online(max: Duration) -> bool {
     eprintln!("Wi-Fi didn't connect in {} s.", max.as_secs());
     *FAILED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     false
+}
+
+/// `command` is killed when the thread that starts it goes away: with the app (however it
+/// quits), or done with it. A download left behind would go on with nobody to use it.
+pub fn die_with_us(command: &mut Command) -> &mut Command {
+    let parent = std::process::id() as nix::libc::pid_t;
+    // Safe between fork and exec: system calls only.
+    unsafe {
+        command.pre_exec(move || {
+            if nix::libc::prctl(nix::libc::PR_SET_PDEATHSIG, nix::libc::SIGKILL as nix::libc::c_ulong, 0, 0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // The app went away before the call above: no signal would come.
+            if nix::libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(nix::libc::ESRCH));
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Runs `command` (a curl that writes to its standard output) as `Command::output` does, but
+/// stops it past `max` bytes: `None`. curl's own `--max-filesize` isn't enough: it doesn't count
+/// what `--compressed` inflates, nor (before curl 8.4, the Kindle's) a size the server doesn't say.
+pub fn output_within(command: &mut Command, max: u64) -> io::Result<Option<Output>> {
+    let mut child = die_with_us(command).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut stdout = Vec::new();
+    let read = child.stdout.take().map_or(Ok(0), |out| out.take(max + 1).read_to_end(&mut stdout));
+    if read.is_err() || stdout.len() as u64 > max {
+        child.kill().ok();
+        child.wait()?;
+        return read.map(|_| None);
+    }
+    // curl's errors are a line or so: they fit in the pipe.
+    let mut stderr = Vec::new();
+    if let Some(mut err) = child.stderr.take() {
+        err.read_to_end(&mut stderr)?;
+    }
+    Ok(Some(Output { status: child.wait()?, stdout, stderr }))
+}
+
+/// The files `command` writes stop at `max` bytes each: a download past that fails, whatever
+/// size the server said, and the others of the same curl go on.
+pub fn limit_file_size(command: &mut Command, max: u64) -> &mut Command {
+    let max = max as nix::libc::rlim_t;
+    // Safe between fork and exec: system calls only.
+    unsafe {
+        command.pre_exec(move || {
+            // Ignored, the signal of a file too large leaves an error for the write (EFBIG).
+            nix::libc::signal(nix::libc::SIGXFSZ, nix::libc::SIG_IGN);
+            let limit = nix::libc::rlimit { rlim_cur: max, rlim_max: max };
+            if nix::libc::setrlimit(nix::libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+}
+
+/// What `fetch` got: the body, the address it came from in the end (after the redirects), and its
+/// content type (lower case).
+pub struct Fetched {
+    pub body: Vec<u8>,
+    pub url: String,
+    pub kind: String,
+}
+
+pub enum FetchError {
+    /// More than `max` bytes.
+    TooLarge,
+    Failed(String),
+}
+
+/// Runs `command`, a curl with the options of the request, for `url`: http(s) only, redirects
+/// followed, `max` bytes at most once inflated (`output_within`).
+pub fn fetch(command: &mut Command, url: &str, max: u64) -> Result<Fetched, FetchError> {
+    const URL: &str = "titos-url: ";
+    const KIND: &str = "titos-type: ";
+    // Besides the errors, not after the body.
+    let info = format!("%{{stderr}}\n{URL}%{{url_effective}}\n{KIND}%{{content_type}}\n");
+    command.args(["-fsSL", "--compressed", "--proto", "=https,http", "--max-filesize", &max.to_string(), "-w", &info])
+           .arg("--").arg(url);
+    let output = output_within(command, max).map_err(|e| FetchError::Failed(format!("can't run curl: {}", e)))?
+        .ok_or(FetchError::TooLarge)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = |prefix: &str| stderr.lines().find_map(|l| l.strip_prefix(prefix)).map(str::trim).filter(|l| !l.is_empty());
+    if !output.status.success() {
+        return Err(match output.status.code() {
+            // `--max-filesize`, from the size the server says.
+            Some(63) => FetchError::TooLarge,
+            _ => FetchError::Failed(line("curl: ").map_or_else(|| format!("curl failed ({})", output.status), str::to_string)),
+        });
+    }
+    let (url, kind) = (line(URL).unwrap_or(url).to_string(), line(KIND).unwrap_or("").to_ascii_lowercase());
+    Ok(Fetched { body: output.stdout, url, kind })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn output_is_capped() {
+        let sh = |script: &str, max| output_within(Command::new("sh").args(["-c", script]), max).unwrap();
+        let out = sh("printf 12345; echo oops >&2; exit 3", 5).unwrap();
+        assert_eq!((out.stdout.as_slice(), out.stderr.as_slice(), out.status.code()), (&b"12345"[..], &b"oops\n"[..], Some(3)));
+        assert!(sh("printf 123456", 5).is_none());
+        // Without an end: stopped.
+        assert!(output_within(&mut Command::new("yes"), 1 << 16).unwrap().is_none());
+    }
+
+    #[test]
+    fn children_die_with_their_thread() {
+        let mut child = thread::spawn(|| die_with_us(Command::new("sleep").arg("30")).spawn().unwrap()).join().unwrap();
+        assert_eq!(child.wait().unwrap().signal(), Some(nix::libc::SIGKILL));
+    }
+
+    #[test]
+    fn files_are_capped() {
+        let path = std::env::temp_dir().join(format!("titos-net-cap-{}", std::process::id()));
+        let mut dd = Command::new("dd");
+        dd.args(["if=/dev/zero", "bs=1000", "count=5"]).arg(format!("of={}", path.display())).stderr(Stdio::null());
+        // An error it can tell, not a signal that ends it (curl has other files to get).
+        let status = limit_file_size(&mut dd, 2500).status().unwrap();
+        assert!(status.code().is_some_and(|c| c != 0), "{:?}", status);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 2500);
+        std::fs::remove_file(&path).ok();
+    }
 }

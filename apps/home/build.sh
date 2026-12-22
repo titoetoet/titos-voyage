@@ -27,7 +27,7 @@ fi
 
 [ "$1" = --libs-only ] && exit 0
 kindle_libs
-cargo zigbuild --release --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p titos
+cargo zigbuild --target-dir "$ROOT/target" --release --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p titos
 # The rescue screen titos.sh shows when Titos keeps crashing (apps/rescue): profile `app` like the
 # other apps on the ui crate (panic aborts, smaller), into target/<triple>/app/.
-cargo zigbuild --profile app --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p rescue --bin titos-rescue
+cargo zigbuild --target-dir "$ROOT/target" --profile app --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p rescue --bin titos-rescue

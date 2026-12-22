@@ -281,7 +281,7 @@ pub struct Greeting {
 }
 
 impl Greeting {
-    pub fn new(rect: Rectangle, books: &[Info], drawing: bool) -> Greeting {
+    pub fn new(rect: Rectangle, books: &[&Info], drawing: bool) -> Greeting {
         let now = Local::now();
         let greeting = greeting_now();
         let date = now.format("%A, %B %-d").to_string();
@@ -622,6 +622,8 @@ pub struct LibraryCard {
     rect: Rectangle,
     children: Vec<Box<dyn View>>,
     books: Vec<Info>,
+    /// How many books the library has.
+    total: usize,
     covers: FxHashMap<PathBuf, PathBuf>,
     tab: Tab,
     filters: bool,
@@ -630,9 +632,10 @@ pub struct LibraryCard {
 }
 
 impl LibraryCard {
-    /// `books` in the library's order; `covers` holds at least those of [`Self::candidates`].
-    pub fn new(rect: Rectangle, books: Vec<Info>, covers: FxHashMap<PathBuf, PathBuf>, tab: Tab) -> LibraryCard {
-        LibraryCard { id: ID_FEEDER.next(), rect, children: Vec::new(), books, covers, tab, filters: true, frameless: false }
+    /// `books`: the ones the card can show ([`Self::candidates`], which keeps the library's
+    /// order under each filter), of the `total` the library has; `covers` holds theirs.
+    pub fn new(rect: Rectangle, books: Vec<Info>, total: usize, covers: FxHashMap<PathBuf, PathBuf>, tab: Tab) -> LibraryCard {
+        LibraryCard { id: ID_FEEDER.next(), rect, children: Vec::new(), books, total, covers, tab, filters: true, frameless: false }
     }
 
     /// Inside a [`Frame`], without a card of its own.
@@ -647,17 +650,17 @@ impl LibraryCard {
         self
     }
 
-    /// The books the card can show, whatever the filter: those `covers` are needed for.
-    pub fn candidates(books: &[Info]) -> Vec<&Info> {
-        let mut out: Vec<&Info> = Vec::new();
+    /// The books the card can show, whatever the filter (those `covers` are needed for), in
+    /// the library's order: the first ones each filter keeps. The card filters this list
+    /// (`shown`), so the order is the library's under every filter.
+    pub fn candidates<'a>(books: &[&'a Info]) -> Vec<&'a Info> {
+        let mut picked = vec![false; books.len()];
         for tab in CARD_FILTERS {
-            for info in books.iter().filter(|i| tab.keeps(i)).take(LIBRARY_BOOKS * LIBRARY_ROWS) {
-                if !out.iter().any(|o| o.file.path == info.file.path) {
-                    out.push(info);
-                }
+            for (index, _) in books.iter().enumerate().filter(|(_, i)| tab.keeps(i)).take(LIBRARY_BOOKS * LIBRARY_ROWS) {
+                picked[index] = true;
             }
         }
-        out
+        books.iter().zip(picked).filter(|(_, picked)| *picked).map(|(info, _)| *info).collect()
     }
 
     /// The filter shown: the one of the library grid, when the card has it.
@@ -802,7 +805,7 @@ impl View for LibraryCard {
         let left = if self.tabs_below() || tabs.is_empty() { heading } else {
             rect![heading.min.x, heading.min.y, tabs[0].min.x - px(24.0), heading.max.y]
         };
-        draw_heading(fb, fonts, &left, "library", "Library", Some(self.books.len()), true);
+        draw_heading(fb, fonts, &left, "library", "Library", Some(self.total), true);
         let tab = self.shown_tab();
         if !tabs.is_empty() {
             draw_tabs(fb, fonts, &tabs, &Self::labels(), CARD_FILTERS.iter().position(|t| *t == tab).unwrap_or(0));
@@ -855,7 +858,7 @@ pub struct Activity {
 const CARD_TITLE: &str = "Insights";
 
 impl Activity {
-    pub fn new(rect: Rectangle, _books: &[Info]) -> Activity {
+    pub fn new(rect: Rectangle, _books: &[&Info]) -> Activity {
         let stats = reading_stats::load();
         Activity { id: ID_FEEDER.next(), rect, children: Vec::new(), stats,
                    period: insights::current_period(), art: None }

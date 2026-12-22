@@ -11,6 +11,8 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 use ui::color::{Color, BLACK, WHITE, GRAY06, GRAY08, GRAY10, GRAY12, GRAY13, GRAY14};
 use ui::context::Context;
@@ -25,7 +27,7 @@ use ui::widgets::{self, Header, HeaderHit, HeaderItem, NowPlaying, SleepTimer, H
                           draw_text_centered, draw_text_right, hline, outline, px, rounded, text_width};
 use ui::view::{Bus, Event, Hub, Id, RenderData, RenderQueue, View, ID_FEEDER};
 use ui::{pt, rect};
-use crate::library::{Library, Status, SPEEDS};
+use crate::library::{Book, Library, Status, SPEEDS};
 use crate::media;
 use crate::player::Player;
 
@@ -154,6 +156,22 @@ struct Shown {
     sleep: i64,
 }
 
+/// Books being read on a thread, to be added to the library.
+struct Import {
+    selection: Vec<PathBuf>,
+    state: Arc<Mutex<ImportState>>,
+    /// Home was tapped meanwhile, and answered that it isn't over: again, it leaves.
+    leaving: bool,
+}
+
+#[derive(Default)]
+struct ImportState {
+    /// Files read, of how many (0: not known yet).
+    done: usize,
+    total: usize,
+    result: Option<Result<Vec<Book>, String>>,
+}
+
 pub struct AudiobooksApp {
     id: Id,
     rect: Rectangle,
@@ -167,9 +185,14 @@ pub struct AudiobooksApp {
     sheet_page: Option<usize>,
     popup: Option<Popup>,
     browser: Browser,
+    import: Option<Import>,
     sleep: Option<(Sleep, Instant, usize)>,
     shown: Shown,
     last_save: Instant,
+    /// Whether the user knows the library can't be saved: said once, not at every save while
+    /// it keeps failing.
+    save_failure_said: bool,
+    hub: Hub,
     /// `None`: due now (playback just started).
     last_awake: Option<Instant>,
     covers: RefCell<FxHashMap<(PathBuf, i32, i32), Option<Pixmap>>>,
@@ -186,6 +209,8 @@ pub struct AudiobooksApp {
     quitting: bool,
 }
 
+/// How often the import screen shows how far an import is, at most: an e-ink refresh each.
+const IMPORT_EVERY: Duration = Duration::from_secs(1);
 /// The sleep timer's choices, in minutes (and the end of the chapter).
 pub const SLEEP_MINUTES: [u64; 3] = [15, 30, 45];
 /// Paused from the Quick Panel while in the background: how long it waits to be played
@@ -275,9 +300,12 @@ impl AudiobooksApp {
             sheet_page: None,
             popup: None,
             browser: Browser { dir: root.to_path_buf(), entries: Vec::new(), selected: BTreeSet::new(), page: 0 },
+            import: None,
             sleep: None,
             shown: Shown::default(),
             last_save: Instant::now(),
+            save_failure_said: false,
+            hub: hub.clone(),
             last_awake: Some(Instant::now()),
             covers: RefCell::new(FxHashMap::default()),
             background_allowed: false,
@@ -292,6 +320,9 @@ impl AudiobooksApp {
         if let Err(e) = widgets::listen_now_playing_commands(move |line| { tx.send(Event::Command(line)).ok(); }) {
             eprintln!("Can't open the control channel: {:#}.", e);
         }
+        if let Some(trouble) = app.library.trouble.take() {
+            hub.send(Event::Notify(trouble)).ok();
+        }
         // Ready to resume where it was left, paused.
         if let Some(i) = app.library.current() {
             app.load_book(i, false);
@@ -301,8 +332,16 @@ impl AudiobooksApp {
 
     pub fn save(&mut self) {
         self.sync_position();
-        if let Err(e) = self.library.save() {
-            eprintln!("Can't save the library: {:#}.", e);
+        match self.library.save() {
+            Ok(()) => self.save_failure_said = false,
+            Err(e) => {
+                eprintln!("Can't save the library: {:#}.", e);
+                // In the background nobody would see it: said back in front, if it still fails.
+                if !self.save_failure_said && !self.in_background {
+                    self.save_failure_said = true;
+                    self.hub.send(Event::Notify(format!("Can't save where you are in your books: {:#}.", e))).ok();
+                }
+            },
         }
         self.last_save = Instant::now();
     }
@@ -346,7 +385,7 @@ impl AudiobooksApp {
     /// In the background: stopped by itself (end of the book, sleep timer, error), or paused
     /// from the Quick Panel for too long. Then it quits.
     pub fn done_in_background(&self) -> bool {
-        !self.is_playing() && self.remote_paused.is_none_or(|t| t.elapsed() >= BACKGROUND_PAUSE_LIMIT)
+        !self.is_playing() && self.import.is_none() && self.remote_paused.is_none_or(|t| t.elapsed() >= BACKGROUND_PAUSE_LIMIT)
     }
 
     /// Tells the status bars and the Quick Panels what is loaded, as long as it runs: the
@@ -1062,6 +1101,92 @@ impl AudiobooksApp {
         self.browser.page = 0;
     }
 
+    /// Reads the books of `selection` on a thread, which wakes the app as it goes
+    /// (`Event::WakeUp`, at most every `IMPORT_EVERY`) and when it's done.
+    fn start_import(&mut self, selection: Vec<PathBuf>, hub: &Hub) {
+        let state = Arc::new(Mutex::new(ImportState::default()));
+        let importer = self.library.importer();
+        let (state2, hub, files) = (state.clone(), hub.clone(), selection.clone());
+        thread::spawn(move || {
+            let mut told = Instant::now();
+            let result = importer.read(&files, &mut |done, total| {
+                {
+                    let mut st = state2.lock().unwrap();
+                    (st.done, st.total) = (done, total);
+                }
+                if done == 0 || told.elapsed() >= IMPORT_EVERY {
+                    told = Instant::now();
+                    hub.send(Event::WakeUp).ok();
+                }
+            }).map_err(|e| format!("{:#}", e));
+            state2.lock().unwrap().result = Some(result);
+            hub.send(Event::WakeUp).ok();
+        });
+        self.import = Some(Import { selection, state, leaving: false });
+    }
+
+    /// "Importing 3 / 40…", while books are being imported.
+    fn import_label(&self) -> Option<String> {
+        self.import.as_ref().map(|import| {
+            let st = import.state.lock().unwrap();
+            match st.total {
+                0 => "Importing…".to_string(),
+                total => format!("Importing {} / {}…", (st.done + 1).min(total), total),
+            }
+        })
+    }
+
+    /// The import's thread woke the app: how far it is, or its books.
+    fn on_import(&mut self, hub: &Hub, rq: &mut RenderQueue) {
+        let Some(import) = &self.import else { return };
+        let Some(result) = import.state.lock().unwrap().result.take() else {
+            if self.screen == Screen::Import {
+                rq.add(RenderData::no_wait(self.id, self.footer_rect(), UpdateMode::Gui));
+            }
+            return;
+        };
+        let Some(import) = self.import.take() else { return };
+        let mut added = 0;
+        let msg = match result {
+            Ok(books) => {
+                added = self.library.add(books);
+                match added {
+                    0 => "Already in the library.".to_string(),
+                    1 => "Imported 1 book.".to_string(),
+                    n => format!("Imported {} books.", n),
+                }
+            },
+            Err(e) => e,
+        };
+        hub.send(Event::Notify(msg)).ok();
+        if added > 0 {
+            // The books moved: a menu open on one would act on another.
+            self.popup = None;
+            self.filter = Filter::All;
+            self.save();
+            for path in &import.selection {
+                self.browser.selected.remove(path);
+            }
+            if self.screen == Screen::Import && self.browser.selected.is_empty() {
+                return self.show(Screen::Library, rq);
+            }
+        }
+        self.refresh(rq, UpdateMode::Gui);
+    }
+
+    /// Leaving would stop the import: said the first time. Whether to stay.
+    fn stay_for_import(&mut self, hub: &Hub) -> bool {
+        let Some(label) = self.import_label() else { return false };
+        match &mut self.import {
+            Some(import) if !import.leaving => {
+                import.leaving = true;
+                hub.send(Event::Notify(format!("{} Leave again to stop it.", label))).ok();
+                true
+            },
+            _ => false,
+        }
+    }
+
     fn do_action(&mut self, action: Action, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         self.popup = None;
         match action {
@@ -1070,14 +1195,18 @@ impl AudiobooksApp {
                 // Back to Titos; still playing if it was.
                 Screen::Library if self.can_background() => self.go_background(hub),
                 Screen::Library => {
-                    self.pause();
-                    hub.send(Event::Quit).ok();
+                    if !self.stay_for_import(hub) {
+                        self.pause();
+                        hub.send(Event::Quit).ok();
+                    }
                 },
                 _ => self.show(Screen::Library, rq),
             },
             Action::Exit => {
-                self.pause();
-                hub.send(Event::Quit).ok();
+                if !self.stay_for_import(hub) {
+                    self.pause();
+                    hub.send(Event::Quit).ok();
+                }
             },
             Action::Background => {
                 if self.can_background() {
@@ -1330,23 +1459,16 @@ impl AudiobooksApp {
                 return;
             },
             Action::Import => {
+                if self.import.is_some() {
+                    return;
+                }
                 if self.browser.selected.is_empty() {
                     hub.send(Event::Notify("Select folders or files to import first.".to_string())).ok();
                     return;
                 }
                 let selection: Vec<PathBuf> = self.browser.selected.iter().cloned().collect();
                 // Reading tags and durations takes a moment.
-                match self.library.import(&selection) {
-                    Ok(0) => { hub.send(Event::Notify("Already in the library.".to_string())).ok(); },
-                    Ok(n) => {
-                        hub.send(Event::Notify(format!("Imported {} book{}.", n, if n == 1 { "" } else { "s" }))).ok();
-                        self.browser.selected.clear();
-                        self.filter = Filter::All;
-                        self.show(Screen::Library, rq);
-                        return;
-                    },
-                    Err(e) => { hub.send(Event::Notify(format!("{:#}", e))).ok(); },
-                }
+                self.start_import(selection, hub);
             },
         }
         self.refresh(rq, UpdateMode::Gui);
@@ -1791,15 +1913,17 @@ impl AudiobooksApp {
         let f = self.footer_rect();
         hline(fb, f.min.x + m, f.max.x - m, f.min.y, px(2.0), GRAY10);
         let n = self.browser.selected.len();
-        let label = match n {
+        let importing = self.import_label();
+        let busy = importing.is_some();
+        let label = importing.unwrap_or_else(|| match n {
             0 => "No item selected".to_string(),
             1 => "1 item selected".to_string(),
             n => format!("{} items selected", n),
-        };
+        });
         let base = widgets::centered_baseline(fonts, &BODY, &f);
         draw_text(fb, fonts, &BODY, &label, f.min.x + m + px(10.0), base, None, BLACK);
         let button = self.import_confirm();
-        let fill: Color = if n == 0 { GRAY10 } else { BLACK };
+        let fill: Color = if n == 0 || busy { GRAY10 } else { BLACK };
         rounded(fb, &button, px(14.0), fill, None);
         let base = widgets::centered_baseline(fonts, &BODY_BOLD, &button);
         draw_text_centered(fb, fonts, &BODY_BOLD, "Import", button.center().x, base, WHITE);
@@ -1846,6 +1970,10 @@ impl View for AudiobooksApp {
             },
             Event::Command(ref line) => {
                 self.command(line, hub, rq);
+                true
+            },
+            Event::WakeUp => {
+                self.on_import(hub, rq);
                 true
             },
             // The player's ticks.
@@ -1956,6 +2084,120 @@ mod tests {
         assert!(due(None, AWAKE_EVERY));
         assert!(!due(Some(Instant::now()), AWAKE_EVERY));
         assert!(due(Some(Instant::now()), Duration::ZERO));
+    }
+
+    /// The app on a folder of its own, headless.
+    fn bench(name: &str) -> (PathBuf, AudiobooksApp, Context, Hub, std::sync::mpsc::Receiver<Event>) {
+        static SETUP: std::sync::Once = std::sync::Once::new();
+        SETUP.call_once(|| {
+            std::env::set_var("AUDIOBOOKS_SINK", "null");
+            std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")).unwrap();
+        });
+        let dir = std::env::temp_dir().join(format!("titos-audiobooks-app-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("us")).unwrap();
+        let (w, h) = ui::device::CURRENT_DEVICE.dims;
+        let mut context = ui::app::build_context(Box::new(Pixmap::new(w, h, 1)), Box::new(ui::battery::FakeBattery::new())).unwrap();
+        let (hub, rx) = std::sync::mpsc::channel();
+        let app = AudiobooksApp::new(Library::load(&dir), &dir.join("us"), &hub, &mut context);
+        (dir, app, context, hub, rx)
+    }
+
+    fn messages(rx: &std::sync::mpsc::Receiver<Event>) -> Vec<String> {
+        rx.try_iter().filter_map(|e| match e { Event::Notify(msg) => Some(msg), _ => None }).collect()
+    }
+
+    /// The library's folder takes no new file (as when the partition is full), or does again.
+    fn full(dir: &Path, full: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(if full { 0o555 } else { 0o755 })).unwrap();
+    }
+
+    #[test]
+    fn a_failing_save_is_said_once() {
+        let (dir, mut app, _context, _hub, rx) = bench("full");
+        full(&dir, true);
+        app.set_background(true);
+        app.save();
+        assert!(messages(&rx).is_empty(), "nobody would see it");
+        app.set_background(false);
+        app.save();
+        app.save();
+        assert_eq!(messages(&rx).len(), 1);
+        full(&dir, false);
+        app.save();
+        assert!(messages(&rx).is_empty());
+        full(&dir, true);
+        app.save();
+        assert_eq!(messages(&rx).len(), 1);
+        full(&dir, false);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn imports_on_a_thread() {
+        let (dir, mut app, mut context, hub, rx) = bench("import");
+        let book = dir.join("us/Some Book");
+        fs::create_dir_all(&book).unwrap();
+        for name in ["1.mp3", "2.mp3"] {
+            fs::write(book.join(name), b"").unwrap();
+        }
+        let mut rq = RenderQueue::new();
+        app.show(Screen::Import, &mut rq);
+        app.do_action(Action::ToggleFile(book.clone()), &hub, &mut rq, &mut context);
+        app.do_action(Action::Import, &hub, &mut rq, &mut context);
+        assert!(app.import.is_some());
+        // Home: said that it isn't over.
+        app.do_action(Action::Home, &hub, &mut rq, &mut context);
+        app.do_action(Action::Home, &hub, &mut rq, &mut context);
+        assert!(app.import.as_ref().is_some_and(|i| i.leaving));
+        app.show(Screen::Import, &mut rq);
+        let mut said = Vec::new();
+        while app.import.is_some() {
+            match rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                Event::WakeUp => app.on_import(&hub, &mut rq),
+                Event::Notify(msg) => said.push(msg),
+                Event::Quit => panic!("left"),
+                _ => (),
+            }
+        }
+        said.extend(messages(&rx));
+        assert_eq!(said.len(), 2, "{:?}", said);
+        assert_eq!(said[1], "Imported 1 book.");
+        assert_eq!(app.library.data.books[0].files.len(), 2);
+        assert_eq!(Library::load(&dir).data.books.len(), 1, "saved");
+        // Nothing to read: said too.
+        app.start_import(vec![dir.join("nothing")], &hub);
+        while app.import.is_some() {
+            if let Event::WakeUp = rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                app.on_import(&hub, &mut rq);
+            }
+        }
+        assert_eq!(messages(&rx), ["No audio files selected."]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_home_leaves_an_import() {
+        let (dir, mut app, mut context, hub, rx) = bench("leave");
+        let book = dir.join("us/Some Book");
+        fs::create_dir_all(&book).unwrap();
+        // Reading a pipe nobody writes to never ends: the import can't be over before Home.
+        let pipe = book.join("1.mp3");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let mut rq = RenderQueue::new();
+        app.start_import(vec![book], &hub);
+        let quits = |rx: &std::sync::mpsc::Receiver<Event>| rx.try_iter().filter(|e| matches!(e, Event::Quit)).count();
+        app.do_action(Action::Home, &hub, &mut rq, &mut context);
+        assert_eq!(quits(&rx), 0, "said first");
+        app.do_action(Action::Home, &hub, &mut rq, &mut context);
+        assert_eq!(quits(&rx), 1);
+        ui::app::App::on_quit(&mut app);
+        assert!(app.import.is_some(), "it wasn't over");
+        assert!(Library::load(&dir).data.books.is_empty());
+        // Lets the thread go (the app's process would end here).
+        drop(fs::File::options().read(true).write(true).open(&pipe).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

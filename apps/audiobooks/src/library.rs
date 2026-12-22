@@ -1,13 +1,19 @@
 //! The library (`library.json`): books, their chapters and where each one was left.
 //! Ported from shellbooks' `library.rs`: a book is a single `.m4b` (chapters inside) or
 //! a folder's audio files (a chapter per file). Times are in seconds.
+//!
+//! A `library.json` that isn't one any more is set aside (`library.json.bad-<time>`) and the
+//! library starts empty; one that can't be read now is left alone, never saved over.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use ui::anyhow::{bail, Context as ResultExt, Error};
+use ui::chrono::Local;
 use ui::serde_json;
+use ui::titos_file::write_atomic;
 use crate::media::{self, RawChapter, Tags};
 
 /// Playback speeds offered, in order.
@@ -129,6 +135,10 @@ pub struct Library {
     pub data: LibraryData,
     path: PathBuf,
     covers: PathBuf,
+    /// What went wrong when loading, for the user.
+    pub trouble: Option<String>,
+    /// The file is there but couldn't be read nor set aside: `save` never replaces it.
+    locked: bool,
 }
 
 /// FNV-1a: a stable id, the same from one build to the next.
@@ -143,29 +153,69 @@ fn hash_id(text: &str) -> String {
 
 impl Library {
     /// The library in `dir/library.json`, covers in `dir/covers`.
-    pub fn load(dir: &Path) -> Result<Library, Error> {
+    pub fn load(dir: &Path) -> Library {
         let path = dir.join("library.json");
-        let mut data = if path.exists() {
-            let text = fs::read_to_string(&path).with_context(|| format!("can't read {}", path.display()))?;
-            serde_json::from_str(&text).with_context(|| format!("can't parse {}", path.display()))?
-        } else {
-            LibraryData { speed: 1.0, ..Default::default() }
+        let empty = || LibraryData { speed: 1.0, ..Default::default() };
+        let (mut trouble, mut locked) = (None, false);
+        let mut data = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+                eprintln!("Can't parse {}: {}.", path.display(), e);
+                let aside = format!("library.json.bad-{}", Local::now().timestamp());
+                trouble = Some(match fs::rename(&path, dir.join(&aside)) {
+                    Ok(()) => format!("The library was damaged: it starts empty. The old one is kept as {}.", aside),
+                    Err(e) => {
+                        eprintln!("Can't set it aside: {}.", e);
+                        locked = true;
+                        "The library is damaged and can't be set aside: nothing will be saved.".to_string()
+                    },
+                });
+                empty()
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => empty(),
+            Err(e) => {
+                eprintln!("Can't read {}: {}.", path.display(), e);
+                trouble = Some("The library can't be read now: nothing will be saved.".to_string());
+                locked = true;
+                empty()
+            },
         };
         if !SPEEDS.contains(&data.speed) {
             data.speed = 1.0;
         }
-        Ok(Library { data, path, covers: dir.join("covers") })
+        let library = Library { data, path, covers: dir.join("covers"), trouble, locked };
+        library.clean_covers(dir);
+        library
     }
 
-    /// Written to a temporary file first: a crash mid-write doesn't lose the library.
+    /// Removes the covers without a book: an import writes them as it reads the files, and may
+    /// have been left before its books were added. Not while a damaged library is there, whose
+    /// covers they may be.
+    fn clean_covers(&self, dir: &Path) {
+        let names = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        if self.trouble.is_some() || names(dir).iter().any(|n| n.starts_with("library.json.bad-")) {
+            return;
+        }
+        let used: HashSet<String> = self.data.books.iter().filter_map(|b| b.cover.as_deref()).map(file_name).collect();
+        for name in names(&self.covers) {
+            // `<id>.jpg`, `<id>.png` (and `write_atomic`'s `.tmp`), nothing else.
+            let ours = name.split_once('.').is_some_and(|(id, _)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+            if ours && !used.contains(&name) {
+                fs::remove_file(self.covers.join(name)).ok();
+            }
+        }
+    }
+
+    /// In one piece: a crash or a full disk leaves the library as it was.
     pub fn save(&self) -> Result<(), Error> {
+        if self.locked {
+            bail!("the library on disk is unreadable, not saving over it");
+        }
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).ok();
         }
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(&self.data)?)?;
-        fs::rename(&tmp, &self.path)?;
-        Ok(())
+        write_atomic(&self.path, serde_json::to_string_pretty(&self.data)?.as_bytes())
+            .with_context(|| format!("can't write {}", self.path.display()))
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -197,35 +247,64 @@ impl Library {
             }
         }
     }
-    /// Imports the selected files and folders (a folder: every audio file under it).
+
+    /// What reads the books to import, on a thread if need be: tags and durations take a
+    /// moment. Then [`Library::add`].
+    pub fn importer(&self) -> Importer {
+        Importer { known: self.data.books.iter().map(|b| b.id.clone()).collect(), covers: self.covers.clone() }
+    }
+
+    /// Adds the books an [`Importer`] read (not saved yet). Returns how many were added: those
+    /// already in the library are skipped.
+    pub fn add(&mut self, books: Vec<Book>) -> usize {
+        let before = self.data.books.len();
+        for book in books {
+            if self.index_of(&book.id).is_none() {
+                self.data.books.push(book);
+            }
+        }
+        self.data.books.sort_by(|a, b| natural_cmp(&a.title, &b.title));
+        self.data.books.len() - before
+    }
+
+    /// Reads, adds and saves in one go: for a file or two.
+    pub fn import(&mut self, selection: &[PathBuf]) -> Result<usize, Error> {
+        let books = self.importer().read(selection, &mut |_, _| ())?;
+        let added = self.add(books);
+        self.save()?;
+        Ok(added)
+    }
+}
+
+pub struct Importer {
+    /// The ids of the books in the library.
+    known: HashSet<String>,
+    covers: PathBuf,
+}
+
+impl Importer {
+    /// The books of the selected files and folders (a folder: every audio file under it).
     /// Each `.m4b`/`.m4a` is a book. Other files are grouped by folder and album tag;
     /// untagged ones are one book when numbered ("01 - Intro.mp3", "Chương 2.mp3"), else
     /// a book each. Disc folders ("CD1", "Disc 2") belong to the book above them.
-    /// Returns how many books were added; books already in the library are skipped.
-    pub fn import(&mut self, selection: &[PathBuf]) -> Result<usize, Error> {
+    /// Books already in the library are left out. `progress` is told how many files are read,
+    /// of how many.
+    pub fn read(&self, selection: &[PathBuf], progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<Book>, Error> {
         let files = collect_audio(selection);
         if files.is_empty() {
             bail!("No audio files selected.");
         }
-        let scanned = files.into_iter().map(|path| {
-            let (mut tags, chapters) = media::read(&path);
-            // Only the first file's cover is kept, read again when the book is built.
-            tags.cover = None;
+        let total = files.len();
+        let scanned = files.into_iter().enumerate().map(|(i, path)| {
+            progress(i, total);
+            let (tags, chapters) = media::read(&path);
             Scanned { path, tags, chapters }
         }).collect();
-        let mut added = 0;
-        for group in group_files(scanned) {
+        progress(total, total);
+        Ok(group_files(scanned).into_iter().filter_map(|group| {
             let id = hash_id(&group.files[0].path.to_string_lossy());
-            if self.index_of(&id).is_some() {
-                continue;
-            }
-            let book = self.build_book(id, group);
-            self.data.books.push(book);
-            added += 1;
-        }
-        self.data.books.sort_by(|a, b| natural_cmp(&a.title, &b.title));
-        self.save()?;
-        Ok(added)
+            (!self.known.contains(&id)).then(|| self.build_book(id, group))
+        }).collect())
     }
 
     fn build_book(&self, id: String, group: Group) -> Book {
@@ -236,7 +315,7 @@ impl Library {
             .or_else(|| tags.album.clone())
             .unwrap_or_else(|| stem(&first.path));
         let cover = group.cover_dirs.iter().find_map(|d| media::sidecar_cover(d))
-            .or_else(|| self.cache_cover(&id, media::read(&first.path).0.cover.as_deref()));
+            .or_else(|| self.cache_cover(&id, media::cover(&first.path).as_deref()));
         let mut files = Vec::with_capacity(group.files.len());
         let mut durations = Vec::with_capacity(group.files.len());
         let mut chapters = Vec::new();
@@ -279,7 +358,7 @@ impl Library {
         let ext = media::sniff_image_ext(bytes)?;
         fs::create_dir_all(&self.covers).ok()?;
         let path = self.covers.join(format!("{}.{}", id, ext));
-        fs::write(&path, bytes).ok()?;
+        write_atomic(&path, bytes).ok()?;
         Some(path)
     }
 }
@@ -565,7 +644,7 @@ mod tests {
         for name in ["01 - One.mp3", "02 - Two.mp3", "Solo.m4b", "notes.txt"] {
             fs::write(folder.join(name), b"").unwrap();
         }
-        let mut lib = Library::load(&dir).unwrap();
+        let mut lib = Library::load(&dir);
         let selection: Vec<PathBuf> = ["01 - One.mp3", "02 - Two.mp3", "Solo.m4b", "notes.txt"]
             .iter().map(|n| folder.join(n)).collect();
         assert_eq!(lib.import(&selection).unwrap(), 2);
@@ -574,7 +653,7 @@ mod tests {
         assert_eq!(multi.title, "Some Book");
         assert_eq!(multi.chapters.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
         assert_eq!(lib.import(&selection).unwrap(), 0);
-        let again = Library::load(&dir).unwrap();
+        let again = Library::load(&dir);
         assert_eq!(again.data.books.len(), 2);
         fs::remove_dir_all(&dir).ok();
     }
@@ -607,7 +686,7 @@ mod tests {
         touch(&us.join("Sach B/CD1"), &["01.mp3", "02.mp3"]);
         touch(&us.join("Sach B/CD 2"), &["01.mp3"]);
         touch(&us.join("Sach B"), &["folder.jpg"]);
-        let mut lib = Library::load(&dir).unwrap();
+        let mut lib = Library::load(&dir);
         // Whole folders selected.
         assert_eq!(lib.import(&[us.join("Sach A"), us.join("Downloads"), us.join("Sach B")]).unwrap(), 5);
         let numbers: Vec<String> = (1..=11).map(|i| i.to_string()).collect();
@@ -642,5 +721,61 @@ mod tests {
         for name in ["CD", "Cdrom", "Discworld 1", "Sach B"] {
             assert!(!is_disc_dir(Path::new(name)), "{}", name);
         }
+    }
+
+    #[test]
+    fn a_damaged_library_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("audiobooks-damaged-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(Library::load(&dir).trouble.is_none(), "none yet");
+        fs::write(dir.join("library.json"), b"{\"books\": [").unwrap();
+        let lib = Library::load(&dir);
+        assert!(lib.trouble.is_some() && lib.data.books.is_empty());
+        lib.save().unwrap();
+        assert!(Library::load(&dir).trouble.is_none());
+        let bad = fs::read_dir(&dir).unwrap().flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with("library.json.bad-")).unwrap();
+        assert_eq!(fs::read(bad.path()).unwrap(), b"{\"books\": [");
+        fs::remove_dir_all(&dir).unwrap();
+
+        // Something there that can't be read at all: left alone.
+        fs::create_dir_all(dir.join("library.json/x")).unwrap();
+        let lib = Library::load(&dir);
+        assert!(lib.trouble.is_some());
+        assert!(lib.save().is_err());
+        assert!(dir.join("library.json/x").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn covers_without_a_book_go_at_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("audiobooks-covers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let covers = dir.join("covers");
+        let left = || {
+            let mut v: Vec<String> = fs::read_dir(&covers).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        let mut lib = Library::load(&dir);
+        let mut kept = book(vec![ch(0, 0.0, 1.0)], vec![1.0]);
+        let jpg: &[u8] = &[0xff, 0xd8, 0xff, 0];
+        kept.cover = lib.importer().cache_cover(&hash_id("kept"), Some(jpg));
+        lib.add(vec![kept]);
+        lib.save().unwrap();
+        // An import left before its books were added.
+        lib.importer().cache_cover(&hash_id("left"), Some(jpg)).unwrap();
+        fs::write(covers.join(format!("{}.jpg.42.tmp", hash_id("cut"))), b"").unwrap();
+        fs::write(covers.join("mine.jpg"), b"").unwrap();
+        assert_eq!(left().len(), 4);
+        // Not while a damaged library is kept.
+        fs::write(dir.join("library.json.bad-1"), b"").unwrap();
+        Library::load(&dir);
+        assert_eq!(left().len(), 4);
+        fs::remove_file(dir.join("library.json.bad-1")).unwrap();
+        Library::load(&dir);
+        assert_eq!(left(), [format!("{}.jpg", hash_id("kept")), "mine.jpg".to_string()]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

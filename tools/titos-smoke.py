@@ -5,6 +5,8 @@ Run it before a deploy (`mise run titos:smoke`): it builds the emulator, makes a
 its own in a temporary folder (a test book, a test dictionary, no network needed) and checks:
 
   1. a page-turn button turns the page;
+  1b. a swipe with a sharp bend, or two at once (Plato's arrows, corners, cross and diamond),
+      does nothing in a book: no bars, no search, no way out of the book, no page turn;
   2. a held word is selected (drawn black) and the selection bar shows at the bottom when the
      finger lifts, without the reader's bars;
   3. Look Up, in the bar, without dictionaries says how to add one;
@@ -19,6 +21,7 @@ its own in a temporary folder (a test book, a test dictionary, no network needed
       its end keeps it, a hold starts a new one, a tap after a short line's last word stretches
       it to that word, a tap in the margin drops it, a swipe keeps it for a tap on the next page;
   6. a tap between paragraphs shows the reader's bars, and the search bar is above the toolbar;
+     another font size (Display) closes a search showing its results, and its bars;
      the toolbar's More opens its sheet (a card as Display's and Light's), whose auto refresh
      choice is taken;
   7. a swipe turns the page and hides the bars;
@@ -31,6 +34,9 @@ in a run directory of its own, the Kindle's, the default:
   9. a tap in the middle of the page turns it forward, one in the left quarter back, one along
      the top shows the bars, and with the bars up a tap puts them away without a page turn;
      with a held word, a tap further on stretches the selection.
+
+In a third one, whose book is no book:
+  10. a tap on it says it can't be opened (it did nothing at all), and Home stays.
 
 Screenshots are kept in the run directory, printed at the end, for a look when a check fails.
 """
@@ -69,6 +75,15 @@ LAST_LINE_BOX = (330, 1500, 490, 1540)
 GAP = (632, 722)           # between the second and the third paragraph
 SEARCH_ICON = (1078, 130)
 MORE = (1094, 1620)        # the toolbar's More
+CANT_OPEN_ICON = (266, 262, 342, 338)    # the notification's round icon, over Home
+DISPLAY = (478, 1620)      # the toolbar's Display
+SHEET_CLOSE = (1156, 844)  # the Display sheet's close button
+FONT_SMALLER = (212, 1254)  # its A−
+FONT_LARGER = (475, 1254)   # its A+
+TYPEFACE_ROW = (100, 1010, 700, 1040)   # its typeface row, left of the name
+RESULTS_LINE = (0, 1217, 1264, 1219)    # the line above the search's results bar, with the bars up
+SEARCH_FIELD_SIDE = (10, 1350, 30, 1450)  # left of the search bar's magnifier, with the bars up
+FOX_BOX = (440, 335, 492, 380)          # the first "fox" of the first page
 REFRESH_TRACK = (80, 1220, 140, 1300)    # the More sheet's auto refresh track, left of "4"
 REFRESH_16 = (908, 1260)   # its "16"
 REFRESH_16_BOX = (840, 1230, 870, 1290)  # inside it, left of the label
@@ -204,7 +219,10 @@ def make_run_dir(extra=""):
 
 def main():
     print("Building the emulator…")
-    subprocess.run(["cargo", "build", "-q", "-p", "titos", "--features", "titos/emulator", "--bin", "titos-emulator"],
+    # --target-dir: EMULATOR is in this checkout's target/, wherever CARGO_TARGET_DIR or a cargo
+    # config would have the build go (the emulator run would then be an old one, or missing).
+    subprocess.run(["cargo", "build", "-q", "--target-dir", os.path.join(ROOT, "target"),
+                    "-p", "titos", "--features", "titos/emulator", "--bin", "titos-emulator"],
                    cwd=ROOT, check=True)
 
     # The checks below are those of the three columns' taps (a tap in the middle shows the
@@ -236,6 +254,16 @@ def main():
           "the selection bar shows when the finger lifts, the reader's bars don't")
     check('Dictionary: "traveller": no dictionary.' in log, "Look Up without dictionaries says how to add one")
     check("Explain: opened for" in log, "Explain opens its popup")
+
+    print("Bent swipes…")
+    shapes = ["arrow-west", "arrow-east", "arrow-north", "arrow-south", "corner-nw", "corner-ne", "corner-sw",
+              "corner-se", "multicorner-nw", "multicorner-ne", "cross", "diamond"]
+    names = ["g-%s.png" % s for s in shapes]
+    run(run_dir, "; ".join([open_book, "shot g.png"] +
+                           ["shape %s; wait 1; shot %s" % (s, n) for s, n in zip(shapes, names)]))
+    g = read_png(shot("g.png"))
+    changed = [s for s, n in zip(shapes, names) if read_png(shot(n)) != g]
+    check(not changed, "a bent swipe does nothing in a book" + (" (not so: %s)" % ", ".join(changed) if changed else ""))
 
     print("Look Up with a dictionary…")
     make_dictionary(os.path.join(run_dir, "dictionaries", "smoke"))
@@ -311,6 +339,18 @@ def main():
                                   "tap %d %d" % SEARCH_ICON, "wait 1", "type fox", "wait 1", "shot b2.png"]))
     check(dark_share(read_png(shot("b1.png")), (0, 0, 1264, 60)) > 0.01, "a tap between paragraphs shows the bars")
     check(dark_share(read_png(shot("b2.png")), SEARCH_ICON_BOX) > 0.02, "the search field is seen above the keyboard")
+    display = "tap %d %d; wait 1; tap %d %d; wait 1" % (GAP + DISPLAY)
+    run(run_dir, "; ".join([open_book, "tap %d %d" % GAP, "wait 1", "tap %d %d" % SEARCH_ICON, "wait 1", "type fox",
+                            "key return", "wait 3", display, "tap %d %d" % SHEET_CLOSE, "wait 1", "shot f1.png",
+                            "tap %d %d" % DISPLAY, "wait 1", "tap %d %d" % FONT_LARGER, "wait 2", "shot f2.png",
+                            "tap %d %d" % SHEET_CLOSE, "wait 1", "shot f3.png",
+                            "tap %d %d" % DISPLAY, "wait 1", "tap %d %d" % FONT_SMALLER, "wait 2"]))
+    f1, f2, f3 = read_png(shot("f1.png")), read_png(shot("f2.png")), read_png(shot("f3.png"))
+    check(dark_share(f1, RESULTS_LINE) > 0.9 and dark_share(f1, FOX_BOX) > 0.5,
+          "a search shows its matches, and its results above the search bar")
+    check(gray_share(f2, TYPEFACE_ROW) > 0.5 and dark_share(f3, RESULTS_LINE) < 0.3 and
+          gray_share(f3, SEARCH_FIELD_SIDE, 0xEA, 0xF2) < 0.1,
+          "another font size closes the search, its two bars too, and leaves the Display sheet open")
     run(run_dir, "; ".join([open_book, "tap %d %d" % GAP, "wait 1", "tap %d %d" % MORE, "wait 1", "shot m1.png",
                             "tap %d %d" % REFRESH_16, "wait 1", "shot m2.png", "tap %d %d" % MORE, "wait 1", "shot m3.png"]))
     m1, m2, m3 = read_png(shot("m1.png")), read_png(shot("m2.png")), read_png(shot("m3.png"))
@@ -329,8 +369,13 @@ def main():
     print("Pictures…")
     # From the first page, wherever the book was left.
     to_picture = "button backward; wait 1; button backward; wait 1; button forward; wait 1; button forward; wait 1"
-    log = run(run_dir, "; ".join([open_book, to_picture, "tap %d %d" % PICTURE, "wait 1", "shot i1.png",
-                                  "tap %d %d" % PICTURE, "wait 1", "dtap %d %d" % PICTURE, "wait 1", "shot i2.png"]))
+    # The picture is decoded on a thread, with nothing on the screen to wait for: on a loaded
+    # machine it came after the screenshot. Longer waits then, before it's called a failure.
+    for wait in (1, 5, 15):
+        log = run(run_dir, "; ".join([open_book, to_picture, "tap %d %d" % PICTURE, "wait 1", "shot i1.png",
+                                      "tap %d %d" % PICTURE, "wait 1", "dtap %d %d" % PICTURE, "wait %d" % wait, "shot i2.png"]))
+        if "Picture: double tap" not in log or dark_share(read_png(shot("i2.png")), PICTURE_BELOW) > 0.5:
+            break
     i1, i2 = read_png(shot("i1.png")), read_png(shot("i2.png"))
     check(dark_share(i1, (0, 0, 1264, 60)) > 0.01 and dark_share(i1, PICTURE_BELOW) < 0.01,
           "a tap on a picture shows the bars, not the picture alone")
@@ -366,13 +411,24 @@ def main():
     check(dark_share(n5, BETWEEN_BOX) > 0.5 and dark_share(n5, PARA_START_BOX) < 0.3,
           "with a held word, a tap further on stretches the selection, and turns no page")
 
-    print("Screenshots in", run_dir, kdir)
+    print("A book that can't be opened…")
+    bdir = make_run_dir()
+    with open(os.path.join(bdir, "books", "smoke.epub"), "wb") as f:
+        f.write(b"not a book at all " * 100)
+    log = run(bdir, "; ".join(["wait 2", "shot x0.png", "tap %d %d" % BOOK_ON_HOME, "wait 2", "shot x1.png"]))
+    x0, x1 = read_png(os.path.join(bdir, "x0.png")), read_png(os.path.join(bdir, "x1.png"))
+    check("Can't open smoke: the file is damaged." in log and dark_share(x1, CANT_OPEN_ICON) > 0.5 and dark_share(x0, CANT_OPEN_ICON) < 0.1 and
+          x1[1500:] == x0[1500:],
+          "a tap on a book that can't be opened says so, and Home stays")
+
+    print("Screenshots in", run_dir, kdir, bdir)
     if failures:
         print("%d check(s) failed." % len(failures))
         sys.exit(1)
     if os.environ.get("TITOS_SMOKE_CLEAN"):
         shutil.rmtree(run_dir)
         shutil.rmtree(kdir)
+        shutil.rmtree(bdir)
     print("All checks passed.")
 
 

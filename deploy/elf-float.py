@@ -3,7 +3,7 @@
     python3 -I deploy/elf-float.py <binary> hard|soft
 
 Hard-float (Oasis 3, Paperwhite 12) and soft-float (Oasis 2, Voyage) binaries can't run on each other's
-firmware: titos-release.sh refuses to package the wrong one. The ABI is in e_flags
+firmware: titos-package.sh refuses to package the wrong one. The ABI is in e_flags
 (EF_ARM_ABI_FLOAT_HARD 0x400, EF_ARM_ABI_FLOAT_SOFT 0x200).
 """
 import struct

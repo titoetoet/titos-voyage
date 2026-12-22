@@ -100,6 +100,7 @@
   .ai h3 { font-size: 17px; font-weight: 600; margin: 0; padding-bottom: 6px;
            border-bottom: 1px solid var(--line); color: var(--muted); }
   .ai p { color: var(--muted); font-size: 14px; margin: 10px 0; }
+  .ai .warn { color: var(--text); border-left: 3px solid var(--bad); padding-left: 10px; }
   .ai form { display: flex; gap: 8px; flex-wrap: wrap; }
   .ai select, .ai input {
     font: inherit; padding: 8px 10px; color: var(--text); background: var(--panel);
@@ -169,6 +170,8 @@
   <section id="ai" class="ai" hidden>
     <h3>AI API key for Explain</h3>
     <p id="ai-now">…</p>
+    <p class="warn">This page isn't encrypted: others on this Wi-Fi could read the key on its way to the Kindle.
+      Send it only on a network you trust (not a café's or a hotel's), or type it on the Kindle, in Settings.</p>
     <form id="ai-form" autocomplete="off">
       <select id="ai-provider" aria-label="Provider"></select>
       <input id="ai-key" type="password" placeholder="Paste the API key" aria-label="API key" spellcheck="false">
@@ -191,6 +194,7 @@ let destination = null;   // relative to /mnt/us, "" for the root
 let browsing = "";        // the folder shown in the picker
 const queue = [];         // {file, dir, el, state}
 let sending = false;
+let room = null;          // bytes the Kindle has room for, as it last said
 
 function shown(rel) {
   return rel === "" ? "/mnt/us" : rel.split("/").join(" / ");
@@ -264,6 +268,7 @@ function poll() {
     if (destination === null || (s.destination !== destination && $("picker").hidden)) {
       setDestination(s.destination);
     }
+    room = s.room ?? null;
     showBackups(s.backups || []);
   }).catch(() => {
     if (locked) {
@@ -271,14 +276,24 @@ function poll() {
       $("status").className = "status on";
       return;
     }
-    $("status").textContent = "Disconnected";
+    $("status").textContent = "Disconnected: is Wi-Fi Transfer open on the Kindle?";
     $("status").className = "status off";
   });
 }
-// One at a time: the next one 3 s after the last one ends.
+// One at a time: the next one 3 s after the last one ends. Not while the tab is hidden: a page
+// left behind in a browser would call the Kindle for days.
+let polling = false;
+let pollTimer = 0;
 function pollLoop() {
-  poll().finally(() => setTimeout(pollLoop, 3000));
+  if (polling || document.hidden) return;
+  polling = true;
+  clearTimeout(pollTimer);
+  poll().finally(() => {
+    polling = false;
+    pollTimer = setTimeout(pollLoop, 3000);
+  });
 }
+document.addEventListener("visibilitychange", pollLoop);
 pollLoop();
 
 // ---- The AI's API key (Settings → Reading → Explain on the Kindle): pasted here, not typed there.
@@ -464,6 +479,15 @@ function next() {
   if (sending || locked) return;
   const item = queue.shift();
   if (!item) return;
+  // Known not to fit: said now, not after sending it (a browser that is refused in the middle
+  // only sees the connection drop). The hidden tab doesn't ask: the Kindle checks again.
+  if (room !== null && item.file.size > room) {
+    item.state = "failed";
+    item.error = "not enough space on the Kindle (room for " + size(room) + ")";
+    show(item, 0);
+    next();
+    return;
+  }
   sending = true;
   item.state = "sending";
   show(item, 0);
@@ -504,6 +528,7 @@ function next() {
       needPin();
       return;
     }
+    if (typeof body.room === "number") room = body.room;
     if (xhr.status === 200) finish(true, null, body.name);
     else finish(false, body.error || ("HTTP " + xhr.status));
   };

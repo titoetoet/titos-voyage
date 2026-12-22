@@ -37,20 +37,43 @@ if [ -f "$TITOS/.prev/.dirs" ]; then
 		[ -d "$ROOT/$d/.prev" ] && PREV_DIRS="$PREV_DIRS $ROOT/$d/.prev"
 	done < "$TITOS/.prev/.dirs"
 fi
-# Room for this one, counting what the last update kept: if there isn't even then, that stays
-# (rollback.sh can still put it back) and nothing changes.
+# What deleting the folders $@ really frees, in KB. A kept file identical to the installed one is
+# a hard link to it (kindle-install.sh, kindle-dedupe.sh) and frees nothing: only the files all of
+# whose links are in these folders count (as Titos' own check does, update.rs `prev_kb`). `du`
+# counted every file: on a nearly full /var/local the check below passed, the kept version (the
+# only one to go back to) was deleted, and the package then didn't fit.
+# No `stat -c` or nothing readable: 0, the update is refused rather than the kept version lost.
+freed_kb() {
+	find "$@" -type f -exec stat -c '%h %d:%i %b %B' {} \; 2> /dev/null |
+		awk '{ links[$2] = $1; here[$2]++; kb[$2] = $3 * $4 / 1024 }
+			END { for (f in links) if (here[f] >= links[f]) s += kb[f]; printf "%d\n", s }'
+}
+
 free=$(df -kP "$TITOS" | awk 'NR == 2 { print $4 }')
-# shellcheck disable=SC2086
-kept=$(du -sk $PREV_DIRS "$STAGE" 2> /dev/null | awk '{ s += $1 } END { print s + 0 }')
-if [ $((UNPACKED + MARGIN)) -gt $((free + kept)) ]; then
-	echo "Not enough room: the update needs ${UNPACKED} KB (+${MARGIN} KB), there are ${free} KB (+${kept} KB kept from the last update)." >&2
-	exit 1
+need=$((UNPACKED + MARGIN))
+if [ "$need" -le "$free" ]; then
+	# Room for this one beside the version kept from the last update: that one stays until the
+	# package is unpacked whole (failing here, rollback.sh can still put it back).
+	rm -rf "$STAGE"
+	mkdir -p "$STAGE"
+	gzip -dc "$PKG" | tar -C "$STAGE" -xf -
+	# shellcheck disable=SC2086
+	rm -rf $PREV_DIRS
+else
+	# Room only with what the last update kept: if there isn't even then, that stays and nothing
+	# changes.
+	# shellcheck disable=SC2086
+	kept=$(freed_kb $PREV_DIRS "$STAGE")
+	if [ "$need" -gt $((free + kept)) ]; then
+		echo "Not enough room: the update needs ${UNPACKED} KB (+${MARGIN} KB), there are ${free} KB (+${kept} KB freed by removing the version kept from the last update)." >&2
+		exit 1
+	fi
+	# The version kept from the last update goes: the room is for this one.
+	# shellcheck disable=SC2086
+	rm -rf $PREV_DIRS "$STAGE"
+	mkdir -p "$STAGE"
+	gzip -dc "$PKG" | tar -C "$STAGE" -xf -
 fi
-# The version kept from the last update goes: the room is for this one.
-# shellcheck disable=SC2086
-rm -rf $PREV_DIRS "$STAGE"
-mkdir -p "$STAGE"
-gzip -dc "$PKG" | tar -C "$STAGE" -xf -
 
 if ! [ -f "$STAGE/titos/VERSION" ]; then
 	# Titos' folder alone (packages before the apps came with it).
@@ -96,6 +119,7 @@ for d in $APPS; do
 done
 # Not confirmed until the new Titos has drawn its home screen (it removes this file): written
 # before the mark goes, so there's no moment where neither is there.
+rm -f "$TITOS/.update-starts"
 cp "$TITOS/VERSION" "$TITOS/.update-pending" 2> /dev/null || echo unknown > "$TITOS/.update-pending"
 sync
 rm -f "$MARK"

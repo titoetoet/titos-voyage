@@ -11,22 +11,26 @@ pub struct ResultsLabel {
     rect: Rectangle,
     children: Vec<Box<dyn View>>,
     count: usize,
+    // The search stopped at this many: there may be more.
+    capped: bool,
     completed: bool,
 }
 
 impl ResultsLabel {
-    pub fn new(rect: Rectangle, count: usize, completed: bool) -> ResultsLabel {
+    pub fn new(rect: Rectangle, count: usize, capped: bool, completed: bool) -> ResultsLabel {
         ResultsLabel {
             id: ID_FEEDER.next(),
             rect,
             children: Vec::new(),
             count,
+            capped,
             completed,
         }
     }
 
-    pub fn update(&mut self, count: usize, rq: &mut RenderQueue) {
+    pub fn update(&mut self, count: usize, capped: bool, rq: &mut RenderQueue) {
         self.count = count;
+        self.capped = capped;
         rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
     }
 
@@ -39,6 +43,8 @@ impl ResultsLabel {
 
         if self.count == 0 {
             format!("No {}", qualifier)
+        } else if self.capped {
+            format!("First {} {}", self.count, qualifier)
         } else {
             format!("{} {}", self.count, qualifier)
         }
@@ -94,5 +100,18 @@ impl View for ResultsLabel {
 
     fn id(&self) -> Id {
         self.id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_says_when_the_search_stopped_short() {
+        let rect = Rectangle::default();
+        assert_eq!(ResultsLabel::new(rect, 0, false, true).text(), "No results");
+        assert_eq!(ResultsLabel::new(rect, 1, false, true).text(), "1 result");
+        assert_eq!(ResultsLabel::new(rect, 500, true, true).text(), "First 500 results");
     }
 }

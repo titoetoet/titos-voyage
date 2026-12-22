@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use anyhow::{Error, format_err};
 use blitz_dom::FontContext;
-use fxhash::FxHashMap;
+use fxhash::{FxHashMap, FxHashSet};
 use rbook::Epub;
 use crate::book::{Book, BookInfo, Chapter as TocEntry, Link, Pos, Target, Word};
 use crate::config::LayoutConfig;
@@ -41,6 +41,11 @@ const CHAPTERS_KEPT: usize = 3;
 /// The next chapter is laid out, while the book has nothing else to do, from this many pages
 /// before the end of the one read (a chapter takes up to 1.5 s on the Kindle).
 const PAGES_AHEAD: usize = 3;
+/// Shown in place of a chapter that can't be read or laid out, as a chapter of one page: the
+/// pages before and after it are still reached by turning pages, and a jump into it lands
+/// on something that says why there's nothing to read.
+const UNSHOWN_CHAPTER: &str = "<html><body><p style=\"text-align: center; margin-top: 30%\">\
+                               This chapter can't be shown.</p></body></html>";
 /// Stylo can recurse deeply on nested markup.
 const STACK_SIZE: usize = 8 << 20;
 
@@ -183,14 +188,24 @@ fn html_title(text: &str) -> Option<String> {
     Some(source.runs.iter().map(|r| r.text.as_str()).collect::<String>().trim().to_string())
 }
 
+// The `lang` of the `<html>` tag. Read from pages of the web: the value may be unquoted, in
+// quotes of another kind (curly: several bytes), or missing.
 fn html_lang(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     let tag = lower.find("<html")?;
     let end = tag + lower[tag..].find('>')?;
+    // `to_ascii_lowercase` keeps every byte's place: `text` is cut where `lower` was searched.
     let at = tag + lower[tag..end].find(" lang=")? + 6;
-    let quote = text[at..].chars().next()?;
-    let value = &text[at + 1..];
-    Some(value[..value.find(quote)?].to_string())
+    let value = &text[at..end];
+    let value = match value.chars().next()? {
+        quote @ ('"' | '\'') => {
+            let value = &value[1..];
+            &value[..value.find(quote)?]
+        },
+        _ => value.split(|c: char| c.is_whitespace() || c == '/').next()?,
+    };
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 type Job = Box<dyn FnOnce(&mut Engine) + Send>;
@@ -299,6 +314,10 @@ impl Book for BlitzBook {
         self.call(move |e| e.previous_page(page)).flatten()
     }
 
+    fn page_end(&mut self, page: Pos) -> Option<Pos> {
+        self.call(move |e| e.page_end(page)).flatten()
+    }
+
     fn failed(&mut self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
@@ -373,6 +392,16 @@ struct Engine {
     fonts: Option<FontContext>,
     /// Least recently used first.
     chapters: Vec<Chapter>,
+    /// The items that couldn't be laid out with this layout (a panic): `UNSHOWN_CHAPTER`
+    /// stands for them, without another try at each page turn (a layout takes seconds on the
+    /// Kindle, and would panic again).
+    unshown: FxHashSet<usize>,
+    /// The items whose source couldn't be read: `UNSHOWN_CHAPTER` stands for them too, but
+    /// not for good. The storage may have been away for a moment (`/mnt/us` while the USB
+    /// drive was on), and the engine outlives the reader (the prepared slot): they are read
+    /// again each time their page is rendered (the reader coming to it: `render`), and when
+    /// a reader opens or closes the book (`set_layout`).
+    unread: FxHashSet<usize>,
     ids: FxHashMap<usize, Arc<FxHashMap<String, usize>>>,
     toc: Option<Vec<TocEntry>>,
     /// The glyphs drawn so far, kept from page to page.
@@ -391,6 +420,8 @@ impl Engine {
             cfg: LayoutConfig::default(),
             fonts: None,
             chapters: Vec::new(),
+            unshown: FxHashSet::default(),
+            unread: FxHashSet::default(),
             ids: FxHashMap::default(),
             toc: None,
             glyphs: Glyphs::default(),
@@ -400,6 +431,12 @@ impl Engine {
     }
 
     fn set_layout(&mut self, cfg: LayoutConfig) {
+        // A reader opening or closing the book, or giving it another look: what couldn't be
+        // read gets another try, its stand-in forgotten.
+        if !self.unread.is_empty() {
+            let unread = std::mem::take(&mut self.unread);
+            self.chapters.retain(|c| !unread.contains(&c.index));
+        }
         if cfg == self.cfg {
             return;
         }
@@ -414,6 +451,8 @@ impl Engine {
         }
         self.cfg = cfg;
         self.chapters.clear();
+        // Another layout, another try.
+        self.unshown.clear();
     }
 
     fn source_text(&self, index: usize) -> Option<Arc<String>> {
@@ -423,6 +462,11 @@ impl Engine {
         let item = &self.contents.items[index];
         let bytes = self.contents.files.read(&item.path)?;
         Some(Arc::new(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// Whether `UNSHOWN_CHAPTER` stands for item `index`.
+    fn stands_in(&self, index: usize) -> bool {
+        self.unshown.contains(&index) || self.unread.contains(&index)
     }
 
     /// The item `pos` is in.
@@ -443,11 +487,6 @@ impl Engine {
         if self.cfg.width == 0 || self.cfg.height == 0 || index >= self.contents.items.len() {
             return None;
         }
-        let Some(text) = self.source_text(index) else {
-            eprintln!("Can't read the book's item {}.", index);
-            self.failed.store(true, Ordering::Relaxed);
-            return None;
-        };
         let cfg = self.cfg.clone();
         let fonts = self.fonts.get_or_insert_with(|| style::font_context(&cfg)).clone();
         let item = self.contents.items[index].clone();
@@ -456,9 +495,38 @@ impl Engine {
         } else {
             Some(item.path.as_str())
         };
-        let chapter = Chapter::lay_out(ChapterSource { index, start: item.start, text: &text, path, xml: item.xml,
-                                                      language: &self.language },
-                                       &cfg, &fonts, &self.contents.files);
+        let lay_out = |text: &str, path: Option<&str>, xml: bool| {
+            let source = ChapterSource { index, start: item.start, text, path, xml, language: &self.language };
+            // A panic is this chapter's alone: the others are kept.
+            catch_unwind(AssertUnwindSafe(|| Chapter::lay_out(source, &cfg, &fonts, &self.contents.files))).ok()
+        };
+        let chapter = if self.unshown.contains(&index) {
+            None
+        } else {
+            match self.source_text(index) {
+                Some(text) => {
+                    let chapter = lay_out(&text, path, item.xml);
+                    if chapter.is_none() {
+                        eprintln!("The book's item {} ({}) can't be laid out.", index, item.path);
+                        self.unshown.insert(index);
+                    }
+                    chapter
+                },
+                // Not remembered as `unshown` is: the next try may read it.
+                None => {
+                    eprintln!("Can't read the book's item {} ({}).", index, item.path);
+                    self.unread.insert(index);
+                    None
+                },
+            }
+        };
+        let chapter = match chapter.or_else(|| lay_out(UNSHOWN_CHAPTER, None, false)) {
+            Some(chapter) => chapter,
+            None => {
+                self.failed.store(true, Ordering::Relaxed);
+                return None;
+            },
+        };
         if self.chapters.len() >= CHAPTERS_KEPT {
             self.chapters.remove(0);
         }
@@ -477,6 +545,15 @@ impl Engine {
     }
 
     fn render(&mut self, page: Pos, samples: usize) -> Option<Pixmap> {
+        // The page that stands for an item that couldn't be read is about to be shown: if
+        // the item can be read now, it's laid out instead (`page` is its first page then).
+        // Only here: between two renders the book's pages stay what the reader was told.
+        if let Some(index) = self.item_at(page).filter(|index| self.unread.contains(index)) {
+            if self.source_text(index).is_some() {
+                self.unread.remove(&index);
+                self.chapters.retain(|c| c.index != index);
+            }
+        }
         let mut glyphs = std::mem::take(&mut self.glyphs);
         let pixmap = self.with_page(page, |c, i| {
             let pixmap = c.render(i, samples, &mut glyphs);
@@ -511,7 +588,8 @@ impl Engine {
     /// Positions per page over the chapters laid out with the current layout.
     fn bytes_per_page(&self) -> Option<f64> {
         let (mut bytes, mut pages) = (0usize, 0usize);
-        for c in self.chapters.iter().filter(|c| !c.pages.is_empty()) {
+        // Not the stand-ins of the chapters that can't be shown: one page, whatever their size.
+        for c in self.chapters.iter().filter(|c| !c.pages.is_empty() && !self.stands_in(c.index)) {
             let end = self.contents.items.get(c.index + 1).map_or(self.contents.end(), |it| it.start);
             bytes += end.saturating_sub(c.start);
             pages += c.pages.len();
@@ -539,6 +617,13 @@ impl Engine {
         }
         (0..index).rev()
             .find_map(|j| self.chapter(j).and_then(|c| c.pages.last().map(|p| p.pos)))
+    }
+
+    /// Where `page` ends (`Book::page_end`): only its own chapter is laid out.
+    fn page_end(&mut self, page: Pos) -> Option<Pos> {
+        let index = self.item_at(page)?;
+        let chapter_end = self.contents.items.get(index + 1).map_or(self.contents.end(), |it| it.start);
+        self.with_page(page, |c, i| c.pages.get(i + 1).map_or(chapter_end, |p| p.pos))
     }
 
     fn ids(&mut self, index: usize) -> Option<Arc<FxHashMap<String, usize>>> {
@@ -571,9 +656,10 @@ impl Engine {
         let index = self.item_of(path)?;
         let start = self.contents.items[index].start;
         match fragment.filter(|f| !f.is_empty()) {
+            // A chapter that can't be read: its start (where its stand-in page is).
             Some(fragment) => {
-                let ids = self.ids(index)?;
-                Some(start + ids.get(&percent_decode(fragment)).copied().unwrap_or(0))
+                let offset = self.ids(index).and_then(|ids| ids.get(&percent_decode(fragment)).copied());
+                Some(start + offset.unwrap_or(0))
             },
             None => Some(start),
         }
@@ -668,6 +754,10 @@ impl Engine {
             self.set_layout(LayoutConfig { width: 3 * width, height: 3 * height, ..Default::default() });
         }
         let page = self.page_at(0)?;
+        // Not the stand-in of a first chapter that can't be shown: no thumbnail then.
+        if self.item_at(page).is_some_and(|index| self.stands_in(index)) {
+            return None;
+        }
         let full = self.render(page, samples)?;
         let scale = (width as f32 / full.width as f32).min(height as f32 / full.height as f32).min(1.0);
         let (w, h) = (((full.width as f32 * scale).round() as u32).max(1), ((full.height as f32 * scale).round() as u32).max(1));
@@ -680,5 +770,30 @@ impl Engine {
         let mut pixmap = Pixmap::new(w, h, samples);
         pixmap.data = data;
         Some(pixmap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_languages() {
+        assert_eq!(html_lang("<html lang=\"en-GB\"><body>").as_deref(), Some("en-GB"));
+        assert_eq!(html_lang("<!DOCTYPE html><HTML class=x LANG='vi'>").as_deref(), Some("vi"));
+        // Unquoted: to the next attribute, or to the end of the tag.
+        assert_eq!(html_lang("<html lang=fr dir=ltr>").as_deref(), Some("fr"));
+        assert_eq!(html_lang("<html lang=de>").as_deref(), Some("de"));
+        assert_eq!(html_lang("<html lang=de/>").as_deref(), Some("de"));
+        // Curly quotes (it panicked: the slice started inside the quote's bytes).
+        assert_eq!(html_lang("<html lang=\u{201C}en\u{201D}>").as_deref(), Some("\u{201C}en\u{201D}"));
+        assert_eq!(html_lang("<html lang=\u{E9}>").as_deref(), Some("\u{E9}"));
+        // Missing, empty, cut short.
+        assert_eq!(html_lang("<html><body lang=\"en\">"), None);
+        assert_eq!(html_lang("<html lang=>"), None);
+        assert_eq!(html_lang("<html lang=\"\">"), None);
+        assert_eq!(html_lang("<html lang=\"en>"), None);
+        assert_eq!(html_lang("<html lang="), None);
+        assert_eq!(html_lang("no markup"), None);
     }
 }

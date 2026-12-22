@@ -12,9 +12,7 @@ PATCHELF=${PATCHELF:-patchelf}
 # shellcheck disable=SC1091
 . "$ROOT/deploy/target.sh"
 
-[ -d "$A/resources" ] || "$ROOT/deploy/plato-download.sh" "$A" 'resources/*'
-[ -d "$A/hyphenation-patterns" ] || "$ROOT/deploy/plato-download.sh" "$A" 'hyphenation-patterns/*'
-[ -d "$A/fonts/fallback" ] || "$ROOT/tools/fetch-fallback-fonts.sh"
+"$ROOT/deploy/assets.sh"
 
 # The version Titos shows and updates compare (apps/home/src/version.rs, docs/titos/UPDATE.md §3):
 # the build number is the commit count plus 1574 (TITOS_BUILD set: that one, to try an update on
@@ -39,7 +37,18 @@ cp -R "$ROOT/system/scripts" dist
 find dist/css -name '*-user.css' -delete
 find dist/hyphenation-patterns -name '*.bounds' -delete
 # /var/local on the Kindle is only 232 MB. Titos reads *.standard.bincode.zst (6.7 MB → 1.5 MB).
-zstd -q -19 --rm dist/hyphenation-patterns/*.standard.bincode
+# The patterns never change: compressed once, kept by content in target/.
+ZST=$ROOT/target/hyphenation-zst-19
+mkdir -p "$ZST"
+for f in dist/hyphenation-patterns/*.standard.bincode ; do
+	h=$(sha256sum < "$f" | cut -d ' ' -f 1)
+	if ! [ -f "$ZST/$h" ] ; then
+		zstd -q -f -19 -o "$ZST/$h.$$" "$f"
+		mv "$ZST/$h.$$" "$ZST/$h"
+	fi
+	cp "$ZST/$h" "$f.zst"
+	rm "$f"
+done
 # Fallback fonts of ancient and notation scripts nobody reads on this Kindle (4.6 MB); a missing
 # fallback font only leaves those glyphs blank.
 for f in NotoSansSignWriting-Regular.otf NotoSerifKhitanSmallScript-Regular.otf \
@@ -69,6 +78,8 @@ sed "s|@ICON@|data:image/png;base64,$(base64 -w 0 "$ROOT/system/install/icon.png
 	"$ROOT/system/library-titos.sh" > dist/scripts/kindle/library-titos.sh
 # "<version> <build> <commit>", for the scripts on the Kindle.
 echo "$TITOS_VERSION $TITOS_BUILD $TITOS_GIT" > dist/VERSION
+
+"$ROOT/deploy/check-scripts.sh" dist
 
 $PATCHELF --remove-rpath dist/libs/*
 $STRIP dist/titos dist/titos-rescue

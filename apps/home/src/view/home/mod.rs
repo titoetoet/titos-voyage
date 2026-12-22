@@ -12,7 +12,7 @@ mod cards;
 mod art;
 mod greetings;
 
-use crate::document::prepared::layout_settings;
+use crate::document::prepared::{layout_settings, Inspect};
 use std::fs;
 use std::thread;
 use std::sync::{Arc, Condvar, Mutex};
@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 use fxhash::{FxHashMap, FxHashSet};
 use lazy_static::lazy_static;
 use anyhow::Error;
-use crate::library::Library;
+use serde::{Serialize, Deserialize};
+use crate::settings::LibraryStyle;
+use crate::library::{Library, Imported, ImportOutcome};
 use crate::framebuffer::{Framebuffer, UpdateMode};
 use crate::metadata::{Info, SortMethod, BookQuery, SimpleStatus, sort};
 use crate::view::{View, Event, Hub, Bus, RenderQueue, RenderData};
@@ -80,7 +82,8 @@ lazy_static! {
 }
 
 /// What the bottom navigation selects.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Mode {
     /// Continue reading card + library.
     Home,
@@ -93,7 +96,8 @@ pub enum Mode {
 }
 
 /// What the side navigation selects.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Section {
     Library,
     Collections,
@@ -107,7 +111,8 @@ pub enum Section {
 }
 
 /// Status filter of the library grid.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Tab {
     All,
     Reading,
@@ -153,6 +158,9 @@ pub enum Action {
     Quick(QuickAction),
     /// Chapter title and the opening words of the page at a reading position.
     Chapter(PathBuf, usize, String, String),
+    /// The book of that position was never looked at (its preparation gave way to another
+    /// book's, or it couldn't be opened): the chapter can be asked for again.
+    ChapterDropped(PathBuf, usize),
     Feeds(FeedsAction),
     /// From the fetching thread: one feed was downloaded.
     FeedFetched(Box<FetchResult>),
@@ -169,10 +177,35 @@ pub enum Action {
     ArticleRead(String),
     /// Wi-Fi is on (the Kindle was started or woken): the feeds, if the last fetch is old.
     FeedsCheck,
+    /// From the thread `FeedsCheck` started: the feeds' store, read off the UI thread.
+    FeedsLoaded(Arc<Mutex<Option<FeedStore>>>),
+    /// From the import thread (`import_in_background`): what it found, to be taken once.
+    Imported(ImportResult),
+    /// From the import thread, as it ends: an import was asked for while it ran (its result
+    /// was outdated, or the library it was at is the one shown now), to be started now.
+    ImportAgain,
 }
+
+/// What a background import found, for whoever handles `Action::Imported` first.
+pub type ImportResult = Arc<Mutex<Option<Imported>>>;
 
 /// Feeds are fetched again when the tab is opened after this long, in seconds.
 const FEEDS_MAX_AGE: i64 = 30 * 60;
+/// And on their own (`Action::FeedsCheck`: a start, a wake-up, Wi-Fi back, with a book open
+/// or not) after this long: every wake-up half an hour after the last fetch was a download of
+/// every feed while a book was being read.
+const FEEDS_UNATTENDED_MAX_AGE: i64 = 4 * 3600;
+/// After a fetch where nothing came (Wi-Fi not quite back after a wake-up), not before this long.
+const FEEDS_RETRY_DELAY: i64 = 60;
+
+/// Whether the feeds are to be fetched at `now`: last fetched more than `max_age` ago (or
+/// never), and no failed fetch in the last minute.
+fn feeds_due(now: i64, fetched: Option<i64>, failed: Option<i64>, max_age: i64) -> bool {
+    if failed.is_some_and(|t| (0..FEEDS_RETRY_DELAY).contains(&(now - t))) {
+        return false;
+    }
+    fetched.is_none_or(|t| now - t > max_age)
+}
 /// The feed thread makes at most this many thumbnails per update.
 const MAX_THUMBS: usize = 60;
 /// Threads making the thumbnails.
@@ -232,6 +265,324 @@ fn queue_pop(queue: &(Mutex<ThumbQueue>, Condvar)) -> Option<Item> {
     }
 }
 
+/// What went wrong while Titos started and was worked around, for the screen: a settings file
+/// or a library database that was damaged (`settings::load_settings`, `Library::new`).
+pub fn startup_notices(context: &Context) -> Vec<String> {
+    let mut notices: Vec<String> = crate::settings::take_load_notice().into_iter().collect();
+    notices.extend(index_notice(context.library.db_keep, context.library.db_set_aside).map(String::from));
+    notices
+}
+
+/// What to say of a library database that wasn't loaded: one that can't be read or set
+/// aside (`keep`) isn't written over, so what's changed in the library until Titos quits is
+/// lost with the list; one that was set aside is rebuilt and saved.
+fn index_notice(keep: bool, set_aside: bool) -> Option<&'static str> {
+    if keep {
+        Some("The library's index can't be read: the books are listed again for now. Favorites and \
+              other changes to the library won't be kept this time; highlights and positions are.")
+    } else if set_aside {
+        Some("The library's index was damaged: the books are listed again.")
+    } else {
+        None
+    }
+}
+
+/// What to tell the reader when a book's reading wasn't saved (`Library::take_refused`): the
+/// reader had been opened without the highlights and the position the book has.
+pub fn unsaved_reading_notice(context: &mut Context) -> Option<String> {
+    context.library.take_refused()?;
+    Some("This book already has highlights and a position: this reading isn't saved over them. \
+          Open the book again to go on from where it was.".to_string())
+}
+
+/// Looks for new, moved and removed books on a thread of its own, the library's database as
+/// it is being enough to show Home: walking the folders takes a `stat` per file, and reading a
+/// new book's metadata means opening it. The other libraries follow, as at every start.
+/// `Action::Imported` brings what was found back (`finish_import`).
+///
+/// One import at a time: asked for while one runs (an outdated result, another library
+/// chosen), it starts when that one ends (`Action::ImportAgain`), on the library as it is then.
+pub fn import_in_background(hub: &Hub, context: &Context) {
+    if !IMPORT_GATE.enter(context.library.db_set_aside) {
+        return;
+    }
+    set_shown_library(&context.library.home);
+    let job = context.library.import_job();
+    let settings = context.settings.import.clone();
+    let others = other_libraries(&context.settings.libraries, context.settings.selected_library,
+                                 &context.library.home);
+    let hub = hub.clone();
+    thread::spawn(move || {
+        // Leaves the gate when the thread ends, however it ends.
+        struct Leave(Hub);
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                if IMPORT_GATE.leave() {
+                    self.0.send(Event::Home(Action::ImportAgain)).ok();
+                }
+            }
+        }
+        let _leave = Leave(hub.clone());
+        // The first screen is being drawn: it comes first.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+        if let Some(job) = job {
+            let started = Instant::now();
+            let imported = job.run(&settings, &mut |new| {
+                let message = format!("Importing {} book{}…", new, if new == 1 { "" } else { "s" });
+                hub.send(Event::Notify(message)).ok();
+            });
+            println!("Library imported in {} ms.", started.elapsed().as_millis());
+            hub.send(Event::Home(Action::Imported(Arc::new(Mutex::new(Some(imported)))))).ok();
+        }
+        for (path, mode) in others {
+            if !import_shelved(&path, mode, &settings, &mut |_| ()) {
+                // Home has that library now: its import is Home's, once this thread is done.
+                IMPORT_GATE.ask_again();
+            }
+        }
+    });
+}
+
+/// The libraries the import thread walks after the one shown: each folder once, and never
+/// the shown one's (two libraries set on one folder in `titos.toml`: the thread found Home's
+/// library among "the others", left it to Home and asked for another import, every time).
+fn other_libraries(libraries: &[crate::settings::LibrarySettings], selected: usize, shown: &Path) -> Vec<(PathBuf, LibraryMode)> {
+    let mut seen = vec![resolved(shown)];
+    let mut others = Vec::new();
+    for (index, library) in libraries.iter().enumerate() {
+        let path = resolved(&library.path);
+        if index == selected || seen.contains(&path) {
+            continue;
+        }
+        seen.push(path);
+        others.push((library.path.clone(), library.mode));
+    }
+    others
+}
+
+/// How many imports in a row may each be started by the one before (`ImportGate::leave`).
+/// Past that, whatever keeps asking waits for the next request from Home: a walk of the
+/// folders after the other, without end, is a battery emptied.
+const IMPORT_CHAIN_MAX: u8 = 3;
+
+/// Lets one import run at a time. One state behind one lock: a request made as the running
+/// import ends is seen by its `leave`, or finds the gate open, never in between (noted after
+/// the import that should have passed it on was gone).
+struct ImportGate {
+    state: Mutex<GateState>,
+}
+
+struct GateState {
+    running: bool,
+    /// Another import was asked for while this one runs.
+    again: bool,
+    /// That one rebuilds a database that was set aside: started however long the chain is.
+    rebuild: bool,
+    /// The imports in a row that were each asked for during the one before.
+    chain: u8,
+}
+
+impl ImportGate {
+    const fn new() -> ImportGate {
+        ImportGate { state: Mutex::new(GateState { running: false, again: false, rebuild: false, chain: 0 }) }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether an import may start. If one is running, it's noted that another is wanted, and
+    /// whether it's to rebuild a database: nothing is saved before that one is taken.
+    fn enter(&self, rebuild: bool) -> bool {
+        let mut state = self.state();
+        if state.running {
+            state.again = true;
+            state.rebuild |= rebuild;
+            return false;
+        }
+        state.running = true;
+        true
+    }
+
+    /// From the running import: another is wanted once it's over.
+    fn ask_again(&self) {
+        let mut state = self.state();
+        if state.running {
+            state.again = true;
+        }
+    }
+
+    /// The import is over. Whether another is to be started: asked for meanwhile, and not
+    /// the latest of a chain of them (`IMPORT_CHAIN_MAX`).
+    fn leave(&self) -> bool {
+        let mut state = self.state();
+        state.running = false;
+        let rebuild = std::mem::take(&mut state.rebuild);
+        if std::mem::take(&mut state.again) && (rebuild || state.chain < IMPORT_CHAIN_MAX) {
+            state.chain = state.chain.saturating_add(1);
+            return true;
+        }
+        state.chain = 0;
+        false
+    }
+
+    #[cfg(test)]
+    fn left_behind(&self) -> bool {
+        let state = self.state();
+        !state.running && state.again
+    }
+}
+
+static IMPORT_GATE: ImportGate = ImportGate::new();
+
+lazy_static! {
+    /// The library Home shows (`context.library`). Held by the import thread while it saves one
+    /// of the others: Home doesn't load a library that's being written.
+    static ref SHOWN_LIBRARY: Mutex<ShownLibrary> = Mutex::new(ShownLibrary::default());
+}
+
+#[derive(Default)]
+struct ShownLibrary {
+    /// Its folder, resolved (two paths may name one folder).
+    home: Option<PathBuf>,
+    /// How many times Home came to each library: one it came to and left while the import
+    /// thread walked its folders isn't as that thread read it.
+    visits: FxHashMap<PathBuf, u64>,
+}
+
+impl ShownLibrary {
+    fn set(&mut self, home: &Path) {
+        let home = resolved(home);
+        if self.home.as_ref() != Some(&home) {
+            *self.visits.entry(home.clone()).or_default() += 1;
+            self.home = Some(home);
+        }
+    }
+
+    /// `None`: Home shows it. Otherwise how many times it did (`visits`).
+    fn left(&self, home: &Path) -> Option<u64> {
+        let home = resolved(home);
+        (self.home.as_ref() != Some(&home)).then(|| self.visits.get(&home).copied().unwrap_or(0))
+    }
+}
+
+fn resolved(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn shown_library() -> std::sync::MutexGuard<'static, ShownLibrary> {
+    SHOWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_shown_library(home: &Path) {
+    shown_library().set(home);
+}
+
+/// Imports a library that isn't the one shown, on the import thread, and saves it. Not if
+/// Home shows it, or came to it while its folders were walked (`during` is the walk's
+/// `announce`): two `Library` on one folder would save over each other. The walk changes no
+/// file (`ImportJob`), so dropping its result leaves the library as Home loaded it.
+/// Whether the library was dealt with (`false`: it's Home's now, to be imported there).
+fn import_shelved(path: &Path, mode: LibraryMode, settings: &crate::settings::ImportSettings,
+                  during: &mut dyn FnMut(usize)) -> bool {
+    let Some(visits) = shown_library().left(path) else { return false };
+    let Ok(mut library) = Library::new(path, mode).map_err(|e| eprintln!("{:#?}", e)) else { return true };
+    let Some(job) = library.import_job() else { return true };
+    let found = job.run(settings, during);
+    // Held until the library is saved.
+    let shown = shown_library();
+    if shown.left(path) != Some(visits) {
+        return false;
+    }
+    library.finish_import(found);
+    library.flush();
+    true
+}
+
+/// Imports that had to be run again because the library changed under them.
+static IMPORT_RETRIES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Puts what a background import found into the library. Whether the library changed: Home
+/// is then to be rebuilt (now if it's shown, when it's come back to otherwise).
+pub fn finish_import(result: &ImportResult, hub: &Hub, context: &mut Context) -> bool {
+    let Some(imported) = result.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
+    let outcome = context.library.finish_import(imported);
+    if retry_import(outcome, context.library.db_set_aside, &IMPORT_RETRIES) {
+        import_in_background(hub, context);
+    }
+    outcome == ImportOutcome::Merged
+}
+
+/// Whether to import once more after `outcome`. A stale result (a book renamed or removed
+/// meanwhile, another library chosen) is run again on the library as it is now, a few times
+/// in a row at most: the next start imports anyway. Not so while a database that was set
+/// aside is still to be rebuilt (`rebuild`): nothing is saved before that import is taken,
+/// and each stale result has an edit of the reader's behind it, so it's run again every time.
+fn retry_import(outcome: ImportOutcome, rebuild: bool, retries: &std::sync::atomic::AtomicU8) -> bool {
+    use std::sync::atomic::Ordering;
+    match outcome {
+        ImportOutcome::Stale => rebuild || retries.fetch_add(1, Ordering::Relaxed) < 2,
+        // Taken: the next stale result is the first of its own row.
+        ImportOutcome::Merged | ImportOutcome::Unchanged => {
+            retries.store(0, Ordering::Relaxed);
+            false
+        },
+    }
+}
+
+/// Where Home was when Titos quit for an app (`Home::save_resume_state`), for the Titos that
+/// starts once the app quits: Titos doesn't stay behind the apps, so without it every app
+/// brought the reader back to the first page of Home. Read once and removed (`Resume::take`):
+/// a start after anything else is on Home. On a tmpfs: gone with a reboot, no write to the flash.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+struct Resume {
+    mode: Mode,
+    section: Section,
+    library_section: Section,
+    tab: Tab,
+    page: usize,
+    /// The folder shown (Files, Collections).
+    directory: PathBuf,
+    feed_tab: FeedTab,
+    feed_category: Option<String>,
+    feed_page: usize,
+    /// The search bar's text, when it was up with results.
+    query: Option<String>,
+}
+
+impl Default for Resume {
+    fn default() -> Self {
+        Resume { mode: Mode::Home, section: Section::Library, library_section: Section::Library, tab: Tab::All,
+                 page: 0, directory: PathBuf::new(), feed_tab: FeedTab::Today, feed_category: None, feed_page: 0,
+                 query: None }
+    }
+}
+
+#[cfg(not(feature = "emulator"))]
+const RESUME_FILE: &str = "/tmp/titos_home_state.json";
+// In the run folder: several emulators may run at once.
+#[cfg(feature = "emulator")]
+const RESUME_FILE: &str = "titos-home-state.json";
+
+impl Resume {
+    fn save_to(&self, path: &Path) {
+        let saved = serde_json::to_string(self).map_err(Error::from)
+            .and_then(|text| fs::write(path, text).map_err(Error::from));
+        if let Err(e) = saved {
+            eprintln!("Can't write {}: {:#}.", path.display(), e);
+        }
+    }
+
+    /// The state saved at `path`, which is removed: it's for one start. Nothing when it
+    /// can't be read (then Home starts as it always did).
+    fn take_from(path: &Path) -> Option<Resume> {
+        let text = fs::read_to_string(path).ok()?;
+        fs::remove_file(path).ok();
+        serde_json::from_str(&text).map_err(|e| eprintln!("Can't read {}: {}.", path.display(), e)).ok()
+    }
+}
+
 /// An item of the library grid.
 #[derive(Debug, Clone)]
 pub enum Entry {
@@ -250,7 +601,7 @@ pub struct Home {
     mode: Mode,
     /// Read when Titos starts (the Settings app restarts it): `None` for the classic layout,
     /// else the cards' layout (`ui::home_layout`), Titos' or a downloaded one.
-    layout: Option<Layout>,
+    layout: LayoutChoice,
     section: Section,
     /// What the Library screen lists: every book, or a list opened from the dashboard.
     library_section: Section,
@@ -287,6 +638,14 @@ pub struct Home {
     // The update was asked for (refresh button): failures are reported.
     feeds_manual: bool,
     feeds_last_fetch: Option<i64>,
+    /// When a fetch last brought nothing (offline).
+    feeds_last_failure: Option<i64>,
+    /// The fetch going on was started unattended, without the articles' texts.
+    feeds_unattended: bool,
+    /// The last fetch was: the articles' full texts are still to download, when the Feed is opened.
+    feeds_articles_due: bool,
+    /// The store is being read on a thread (`Action::FeedsLoaded`), for an unattended fetch.
+    feeds_loading: bool,
     feeds_status: String,
     /// The article whose page is being downloaded, to be opened when it's in.
     article_loading: Option<String>,
@@ -302,7 +661,71 @@ pub struct Home {
 }
 
 impl Home {
+    /// Remembers where Home is, for the Titos that starts after the app Titos is quitting
+    /// for (`Resume`).
+    pub fn save_resume_state(&self) {
+        self.resume().save_to(Path::new(RESUME_FILE));
+    }
+
+    fn resume(&self) -> Resume {
+        // The bar with a search that gave results; one being typed is dropped.
+        let query = (self.search_visible && (self.query.is_some() || self.feed_query.is_some()))
+            .then(|| self.query_text.clone());
+        Resume {
+            mode: self.mode,
+            section: self.section,
+            library_section: self.library_section,
+            tab: self.tab,
+            page: self.current_page,
+            directory: self.current_directory.clone(),
+            feed_tab: self.feed_tab,
+            feed_category: self.feed_category.clone(),
+            feed_page: self.feed_page,
+            query,
+        }
+    }
+
+    /// Back where `resume` was taken, before the first `rebuild` (which keeps the pages
+    /// within what there is now: books may have been removed since).
+    fn restore(&mut self, resume: Resume, context: &Context) {
+        self.mode = resume.mode;
+        self.section = resume.section;
+        self.library_section = resume.library_section;
+        self.tab = resume.tab;
+        self.current_page = resume.page;
+        // A folder of this library (another one may have been chosen in Settings).
+        if resume.directory.starts_with(&context.library.home) {
+            self.current_directory = resume.directory;
+        }
+        self.feed_tab = resume.feed_tab;
+        self.feed_category = resume.feed_category;
+        self.feed_page = resume.feed_page;
+        if let Some(text) = resume.query.filter(|text| !text.trim().is_empty()) {
+            if self.mode == Mode::Feeds {
+                self.feed_query = Some(fold(text.trim()));
+            } else {
+                self.query = BookQuery::new(&text);
+            }
+            self.search_visible = self.query.is_some() || self.feed_query.is_some();
+            if self.search_visible {
+                self.query_text = text;
+            }
+        }
+    }
+
     pub fn new(rect: Rectangle, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) -> Result<Home, Error> {
+        Home::start(rect, hub, Some(rq), context)
+    }
+
+    /// Home under a book that's opened at start (File Manager → Titos, `--open`): its screen
+    /// isn't made, nothing is drawn and no other book is laid out, the book comes first.
+    /// `Event::Reseed` makes the screen: when the book is closed, or if it can't be opened.
+    pub fn behind_book(rect: Rectangle, hub: &Hub, context: &mut Context) -> Result<Home, Error> {
+        Home::start(rect, hub, None, context)
+    }
+
+    // `rq`: where the first screen is drawn, `None` under a book.
+    fn start(rect: Rectangle, hub: &Hub, rq: Option<&mut RenderQueue>, context: &mut Context) -> Result<Home, Error> {
         let selected_library = context.settings.selected_library;
         let sort_method = context.settings.libraries[selected_library].sort_method;
         let reverse_order = sort_method.reverse_order();
@@ -314,7 +737,7 @@ impl Home {
             children: Vec::new(),
             base_len: 0,
             mode: Mode::Home,
-            layout: ::ui::home_layout::load(&context.settings.home.layout),
+            layout: LayoutChoice::new(::ui::home_layout::load(&context.settings.home.layout)),
             section: Section::Library,
             library_section: Section::Library,
             tab: Tab::All,
@@ -323,7 +746,10 @@ impl Home {
             query_text: String::new(),
             sort_method,
             reverse_order,
-            library_style: PanelStyle::Grid,
+            library_style: match context.settings.home.library_style {
+                LibraryStyle::Covers => PanelStyle::Grid,
+                LibraryStyle::List => PanelStyle::List,
+            },
             current_directory: context.library.home.clone(),
             entries: Vec::new(),
             current_page: 0,
@@ -341,7 +767,11 @@ impl Home {
             feed_page: 0,
             feeds_fetching: false,
             feeds_manual: false,
-            feeds_last_fetch: remembered_feeds_fetch(),
+            feeds_last_fetch: None,
+            feeds_last_failure: None,
+            feeds_unattended: false,
+            feeds_articles_due: false,
+            feeds_loading: false,
             feeds_status: String::new(),
             article_loading: None,
             article_replace: false,
@@ -350,10 +780,25 @@ impl Home {
             shelf_seed: context.rng.next_u64(),
         };
 
+        // Back from an app: where Home was left, unless the app's bottom bar asked for Home
+        // or the Feed (`ui::open_titos`, below).
+        let open_mode = crate::view::ui::take_titos_open_mode();
+        let resume = Resume::take_from(Path::new(RESUME_FILE));
+        if let Some(resume) = resume.filter(|_| !matches!(open_mode, Some(NAV_HOME) | Some(NAV_FEEDS))) {
+            home.restore(resume, context);
+        }
+
+        if let Some((fetched, articles_due)) = remembered_feeds_fetch() {
+            home.feeds_last_fetch = Some(fetched);
+            home.feeds_articles_due = articles_due;
+        }
+
+        // Under a book: the tab an app's bottom bar asked for gives way to it too.
+        let Some(rq) = rq else { return Ok(home) };
         home.rebuild(hub, &mut RenderQueue::new(), context);
         rq.add(RenderData::new(home.id, rect, UpdateMode::Full));
         // An app's bottom bar asked for a tab before quitting (`ui::open_titos`).
-        match crate::view::ui::take_titos_open_mode() {
+        match open_mode {
             Some(NAV_FEEDS) => { hub.send(Event::Home(Action::Mode(Mode::Feeds))).ok(); },
             Some(NAV_APPS) => {
                 let nav = rect![rect.min.x, rect.max.y - px(NAV_HEIGHT), rect.max.x, rect.max.y];
@@ -375,7 +820,18 @@ impl Home {
     fn rebuild(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         let overlays = self.children.split_off(self.base_len.min(self.children.len()));
         self.children.clear();
-        widgets::set_wibu(self.layout.as_ref().is_some_and(|l| l.style == Style::Wibu));
+        // A layout that puts no component on this screen (its rows don't fit, it lists only
+        // drawings the icon pack doesn't have, or room) left Home with its picture and the
+        // bottom bar: the classic layout instead, and a word about it, once. Decided at every
+        // rebuild: turned back to a way it fits, the screen has its layout again.
+        let cards_area = rect![self.rect.min.x, self.rect.min.y + px(STATUS_HEIGHT),
+                               self.rect.max.x, self.rect.max.y - px(NAV_HEIGHT)];
+        widgets::set_wibu(self.layout.chosen.as_ref().is_some_and(|l| l.style == Style::Wibu));
+        if let Some(message) = self.layout.decide(cards_area) {
+            eprintln!("The layout {} shows nothing on this screen: the classic one.", context.settings.home.layout);
+            hub.send(Event::Notify(message)).ok();
+        }
+        widgets::set_wibu(self.layout.get().is_some_and(|l| l.style == Style::Wibu));
 
         // The dashboard has no list: searching happens in the Library screen.
         if self.dashboard_layout() && self.mode == Mode::Home && self.search_visible {
@@ -384,7 +840,6 @@ impl Home {
         }
 
         let rect = self.rect;
-        let (books, _) = context.library.list(&context.library.home, None, false);
         let status_h = px(STATUS_HEIGHT);
         let search_h = px(136.0);
 
@@ -412,13 +867,23 @@ impl Home {
         let picture = &context.settings.home.picture;
         backdrop::set(self.mode == Mode::Home && !self.search_visible
                       && (!self.dashboard_layout() || backdrop::is_users(picture)), &rect, picture);
+        // The library is listed once for the whole screen, and its books aren't copied (a
+        // database's): every component reads this list and keeps the few books it shows. It
+        // used to be copied whole for the screen, again for the panel's entries, and again by
+        // the components.
+        let (listed, _) = if self.mode == Mode::Feeds {
+            (Vec::new(), Default::default())
+        } else {
+            context.library.list_ref(&context.library.home, None, false)
+        };
+        let books: Vec<&Info> = listed.iter().map(|info| info.as_ref()).collect();
         match self.mode {
-            Mode::Library => self.place_library_screen(area, books, hub, context),
+            Mode::Library => self.place_library_screen(area, &books, hub, context),
             Mode::Feeds => {
                 self.children.push(Box::new(FeedsPanel::new(area, self.feed_tab)) as Box<dyn View>);
             },
-            Mode::Home if self.shows_dashboard() => self.place_cards(area, books, hub, context),
-            _ => self.place_classic(area, books, hub, context),
+            Mode::Home if self.shows_dashboard() => self.place_cards(area, &books, hub, context),
+            _ => self.place_classic(area, &books, hub, context),
         }
 
         // The global search (books, highlights, notes, saved articles) is the bar's round
@@ -426,7 +891,7 @@ impl Home {
         let nav = BottomNav::new(rect![rect.min.x, nav_top, rect.max.x, rect.max.y], self.nav_index())
             .with_search(self.mode == Mode::Home && !self.search_visible);
         // Wibu's Home: the icon pack's drawing in the bottom left corner, left of the bar.
-        let nav = if self.shows_dashboard() && self.layout.as_ref().is_some_and(|l| l.corner_art) {
+        let nav = if self.shows_dashboard() && self.layout.get().is_some_and(|l| l.corner_art) {
             nav.with_art(art::CORNER)
         } else {
             nav
@@ -435,12 +900,17 @@ impl Home {
         self.base_len = self.children.len();
         self.children.extend(overlays);
 
+        // The panel's entries, from the same list.
+        let listing = (self.mode != Mode::Feeds && self.panel_index().is_some())
+            .then(|| self.list_entries(Some(&books), context));
+        drop(books);
+        drop(listed);
         // The whole area gets redrawn below: a separate panel update would make that
         // redraw wait for the e-ink refresh of the panel (~0.3 s).
         if self.mode == Mode::Feeds {
             self.refresh_feeds(false, &mut RenderQueue::new());
-        } else if self.panel_index().is_some() {
-            self.refresh_entries(false, hub, &mut RenderQueue::new(), context);
+        } else if let Some(listing) = listing {
+            self.show_entries(listing, false, hub, &mut RenderQueue::new(), context);
         }
         let top = if std::mem::take(&mut self.keep_header) && !self.search_visible {
             rect.min.y + status_h
@@ -457,36 +927,42 @@ impl Home {
 
     /// The "continue reading" card: the book opened last, laid out in the background so
     /// that "Read" is instant.
-    fn continue_card(&mut self, rect: Rectangle, books: &[Info], hub: &Hub, context: &mut Context) -> ContinueCard {
-        let info = continue_reading(books);
+    fn continue_card(&mut self, rect: Rectangle, books: &[&Info], hub: &Hub, context: &Context) -> ContinueCard {
+        let info = continue_reading(books).cloned();
+        let mut chapter = None;
         if let Some(info) = info.as_ref() {
             let path = context.library.home.join(&info.file.path);
             let settings = layout_settings(info.reader.as_ref(), &context.settings, context.display.dims);
             let page = info.reader.as_ref().map_or(0, |r| r.current_page);
-            context.prepared.prepare_in_background(path, settings, page);
+            // The chapter and the first words of the page, when they aren't known yet, are
+            // read from the document that's laid out for "Read": the book is opened once.
+            let (known, look) = self.chapter(info, hub, context);
+            chapter = known;
+            context.prepared.prepare_in_background(path, settings, page, look);
         }
         let cover = info.as_ref().map(|info| self.cover(info, hub, context));
-        let chapter = info.as_ref().and_then(|info| self.chapter(info, hub, context));
         ContinueCard::new(rect, info, cover, chapter)
     }
 
     /// The books added lately.
-    fn recent_row(&self, rect: Rectangle, books: &[Info], hub: &Hub, context: &Context) -> RecentRow {
+    fn recent_row(&self, rect: Rectangle, books: &[&Info], hub: &Hub, context: &Context) -> RecentRow {
         let recent = library::recently_added(books);
         let covers = recent.iter().map(|info| Some(self.cover(info, hub, context))).collect();
         RecentRow::new(rect, recent, covers)
     }
 
     /// The first books of the library grid, with its filters.
-    fn library_card(&self, rect: Rectangle, books: Vec<Info>, hub: &Hub, context: &Context) -> LibraryCard {
-        let covers = LibraryCard::candidates(&books).into_iter()
+    fn library_card(&self, rect: Rectangle, books: &[&Info], hub: &Hub, context: &Context) -> LibraryCard {
+        let shown: Vec<Info> = LibraryCard::candidates(books).into_iter().cloned().collect();
+        let covers = shown.iter()
             .map(|info| (info.file.path.clone(), self.cover(info, hub, context)))
             .collect();
-        LibraryCard::new(rect, books, covers, self.tab)
+        LibraryCard::new(rect, shown, books.len(), covers, self.tab)
     }
 
-    fn shortcuts(&self, rect: Rectangle, books: &[Info]) -> Shortcuts {
-        Shortcuts::new(rect, books.iter().map(highlights_count).sum(), books.iter().map(notes_count).sum())
+    fn shortcuts(&self, rect: Rectangle, books: &[&Info]) -> Shortcuts {
+        Shortcuts::new(rect, books.iter().map(|info| highlights_count(info)).sum(),
+                       books.iter().map(|info| notes_count(info)).sum())
     }
 
     // ------------------------------------------------------------ Layouts
@@ -495,7 +971,7 @@ impl Home {
     /// "continue reading" card when there's room, then what the rail selects (Home's two shelves,
     /// History…), and the Activity strip at the bottom. Folders alone in Files.
     /// The greeting, the card, the shelves and the strip share one left and one right edge.
-    fn place_classic(&mut self, area: Rectangle, books: Vec<Info>, hub: &Hub, context: &mut Context) {
+    fn place_classic(&mut self, area: Rectangle, books: &[&Info], hub: &Hub, context: &Context) {
         const GREETING_HEIGHT: f32 = 150.0;
         const CARD_HEIGHT: f32 = 340.0;
         // The panel below the card keeps at least this much, or the card is left out. Upright,
@@ -537,14 +1013,14 @@ impl Home {
             y += px(24.0);
             self.children.push(Box::new(ShortGreeting::new(rect![x0, y, x1, y + px(GREETING_HEIGHT)])) as Box<dyn View>);
             y += px(GREETING_HEIGHT);
-            let card = self.continue_card(rect![x0, y, x1, y + px(CARD_HEIGHT)], &books, hub, context);
+            let card = self.continue_card(rect![x0, y, x1, y + px(CARD_HEIGHT)], books, hub, context);
             self.children.push(Box::new(card) as Box<dyn View>);
             panel_rect.min.y = y + px(CARD_HEIGHT) + px(20.0);
         }
 
         // The panel shows what the side navigation selects, like a tab.
         if self.shows_insights() {
-            self.children.push(Box::new(InsightsPanel::new(panel_rect, books)) as Box<dyn View>);
+            self.children.push(Box::new(InsightsPanel::new(panel_rect, owned(books))) as Box<dyn View>);
         } else {
             self.children.push(Box::new(self.home_panel(panel_rect)) as Box<dyn View>);
         }
@@ -552,7 +1028,7 @@ impl Home {
 
     /// The Library screen: header, the books added lately, filters, books. Or Insights,
     /// or the books with highlights or notes, opened from the dashboard.
-    fn place_library_screen(&mut self, area: Rectangle, books: Vec<Info>, hub: &Hub, context: &mut Context) {
+    fn place_library_screen(&mut self, area: Rectangle, books: &[&Info], hub: &Hub, context: &Context) {
         // Under the Recently Added row and the filters, the books keep at least this much, at
         // 300 DPI, or the row is left out. Upright, the wide cards and a row of covers: the
         // Oasis has ~850 there, the Voyage ~620. On its side, a row of covers: the Oasis has
@@ -563,7 +1039,7 @@ impl Home {
         let section = self.library_section;
         if !self.search_visible && section == Section::Insights {
             // Its own header: the period tabs are on its right.
-            let panel = InsightsPanel::new(rect![area.min.x, y, area.max.x, area.max.y], books).screen();
+            let panel = InsightsPanel::new(rect![area.min.x, y, area.max.x, area.max.y], owned(books)).screen();
             self.children.push(Box::new(panel) as Box<dyn View>);
             return;
         }
@@ -577,7 +1053,7 @@ impl Home {
                 _ => ("Library", books.len()),
             };
             let header = if section == Section::Collections {
-                let n = context.library.list(&context.library.home, None, true).1.len();
+                let n = context.library.list_ref(&context.library.home, None, true).1.len();
                 LibraryHeader::with_subtitle(rect![area.min.x, y, area.max.x, y + h], "Collections",
                                              Some(format!("{} collection{}", n, if n == 1 { "" } else { "s" })))
             } else {
@@ -592,7 +1068,7 @@ impl Home {
             let min = if area.height() > area.width() { LIBRARY_PANEL_MIN_HEIGHT } else { LIBRARY_PANEL_MIN_HEIGHT_SIDE };
             if self.shows_recent_row(books.len()) && room >= px(min) {
                 let h = px(RECENT_HEIGHT);
-                let row = self.recent_row(rect![area.min.x, y, area.max.x, y + h], &books, hub, context);
+                let row = self.recent_row(rect![area.min.x, y, area.max.x, y + h], books, hub, context);
                 if !row.is_empty() {
                     self.children.push(Box::new(row) as Box<dyn View>);
                     y += h;
@@ -606,7 +1082,7 @@ impl Home {
             return;
         }
         let h = px(FILTER_HEIGHT);
-        let listed: Vec<Info> = books.into_iter().filter(|i| in_section(section, i)).collect();
+        let listed: Vec<&Info> = books.iter().copied().filter(|i| in_section(section, i)).collect();
         let bar = FilterBar::new(rect![area.min.x, y, area.max.x, y + h], self.tab,
                                  library::filter_counts(&listed), library::sort_label(self.sort_method),
                                  self.library_style);
@@ -620,23 +1096,21 @@ impl Home {
     /// The cards' layouts (the dashboard, Wibu, downloaded ones): each block of the layout's
     /// file where `ui::home_layout::place` puts it, on the picture behind them (`Backdrop`).
     /// A drawing the icon pack doesn't have is left out, its room to the others.
-    fn place_cards(&mut self, area: Rectangle, books: Vec<Info>, hub: &Hub, context: &mut Context) {
+    fn place_cards(&mut self, area: Rectangle, books: &[&Info], hub: &Hub, context: &Context) {
         // Cloned: the cards are made by `self`.
-        let Some(layout) = self.layout.clone() else { return };
+        let Some(layout) = self.layout.get().cloned() else { return };
         self.children.push(Box::new(backdrop::Backdrop::new(area)) as Box<dyn View>);
-        let metrics = Metrics { px: &|v| px(v), card_inset: widgets::card_inset() };
-        let shown = |b: &Block| b.kind != BlockKind::Art || b.art.as_deref().and_then(art_slot).is_some_and(art::has);
-        let placed = home_layout::place(&layout, area, &metrics, &shown);
+        let placed = place_layout(&layout, area);
         // The library card takes the books: made last.
         let mut library = None;
         for p in &placed {
             let r = p.rect;
             let slot = p.block.art.as_deref().and_then(art_slot);
             let view: Box<dyn View> = match p.block.kind {
-                BlockKind::Greeting => Box::new(Greeting::new(r, &books, context.settings.home.picture == backdrop::TITOS)),
+                BlockKind::Greeting => Box::new(Greeting::new(r, books, context.settings.home.picture == backdrop::TITOS)),
                 BlockKind::Banner => Box::new(Banner::new(r, &context.settings.home.name)),
                 BlockKind::Reading => {
-                    let mut card = self.continue_card(r, &books, hub, context);
+                    let mut card = self.continue_card(r, books, hub, context);
                     if let Some(heading) = &p.block.heading {
                         card = card.with_heading("logo", heading);
                     }
@@ -645,7 +1119,7 @@ impl Home {
                     }
                     Box::new(card)
                 },
-                BlockKind::Shortcuts if p.block.apps.is_empty() => Box::new(self.shortcuts(r, &books)),
+                BlockKind::Shortcuts if p.block.apps.is_empty() => Box::new(self.shortcuts(r, books)),
                 BlockKind::Shortcuts => {
                     let tiles = p.block.apps.iter().filter_map(|a| shortcut_tile(a)).collect();
                     let row = Shortcuts::with_tiles(r, tiles);
@@ -656,13 +1130,13 @@ impl Home {
                     continue;
                 },
                 BlockKind::Activity => {
-                    let activity = Activity::new(r, &books);
+                    let activity = Activity::new(r, books);
                     Box::new(if let Some(slot) = slot { activity.with_art(slot) } else { activity })
                 },
-                BlockKind::Recent if p.in_card => Box::new(self.recent_row(r, &books, hub, context).frameless()),
-                BlockKind::Recent => Box::new(self.recent_row(r, &books, hub, context).card()),
+                BlockKind::Recent if p.in_card => Box::new(self.recent_row(r, books, hub, context).frameless()),
+                BlockKind::Recent => Box::new(self.recent_row(r, books, hub, context).card()),
                 BlockKind::Suggestions => {
-                    let picks = self.suggestions(&books);
+                    let picks = self.suggestions(books);
                     let covers = picks.iter().map(|info| Some(self.cover(info, hub, context))).collect();
                     let row = RecentRow::new(r, picks, covers)
                         .titled("sparkle", "Suggestions", "Every book has been opened.", 4);
@@ -690,18 +1164,18 @@ impl Home {
     }
 
     /// Books never opened, a few of them, picked anew each time Home is come back to.
-    fn suggestions(&self, books: &[Info]) -> Vec<Info> {
-        let mut new: Vec<Info> = books.iter().filter(|i| Tab::New.keeps(i)).cloned().collect();
+    fn suggestions(&self, books: &[&Info]) -> Vec<Info> {
+        let mut new: Vec<&Info> = books.iter().copied().filter(|i| Tab::New.keeps(i)).collect();
         let mut rng = Xoroshiro128Plus::seed_from_u64(self.shelf_seed);
         for i in (1..new.len()).rev() {
             new.swap(i, (rng.next_u64() % (i as u64 + 1)) as usize);
         }
         new.truncate(4);
-        new
+        new.into_iter().cloned().collect()
     }
 
     fn dashboard_layout(&self) -> bool {
-        self.layout.is_some()
+        self.layout.get().is_some()
     }
 
     fn shows_dashboard(&self) -> bool {
@@ -728,6 +1202,8 @@ impl Home {
             return;
         }
         self.library_style = style;
+        // A preference, kept in `titos.toml` (it used to be forgotten at every restart).
+        context.settings.home.library_style = if style == PanelStyle::List { LibraryStyle::List } else { LibraryStyle::Covers };
         // The same books stay in view: the page that holds the first one.
         let first = self.page_indices(self.current_page).first().copied().unwrap_or(0);
         if let Some(index) = self.panel_index() {
@@ -844,39 +1320,62 @@ impl Home {
         self.mode == Mode::Files || self.effective_section() == Section::Collections
     }
 
-    fn all_books(&self, context: &Context) -> Vec<Info> {
-        let (files, _) = context.library.list(&context.library.home, self.query.as_ref(), false);
-        files
+    /// The panel's entries, and how many books are on Home's first shelf when it shows its
+    /// shelves. `books`: the whole library when it's already listed (`rebuild`); it's listed
+    /// here otherwise, and for a search, which keeps some of it.
+    fn list_entries(&self, books: Option<&[&Info]>, context: &Context) -> (Vec<Entry>, Option<usize>) {
+        if self.browsing_folders() {
+            return (self.folder_entries(context), None);
+        }
+        let (listed, refs);
+        let books: &[&Info] = match books {
+            Some(books) if self.query.is_none() => books,
+            _ => {
+                listed = context.library.list_ref(&context.library.home, self.query.as_ref(), false).0;
+                refs = listed.iter().map(|info| info.as_ref()).collect::<Vec<&Info>>();
+                &refs
+            },
+        };
+        if self.shows_shelves() {
+            let (entries, first) = self.shelf_entries(books);
+            (entries, Some(first))
+        } else {
+            (self.book_entries(books), None)
+        }
     }
 
-    fn compute_entries(&self, context: &Context) -> Vec<Entry> {
-        let tab_ok = |info: &Info| self.tab.keeps(info);
-
-        if self.browsing_folders() {
-            let home = &context.library.home;
-            let dir = &self.current_directory;
-            let (files, dirs) = context.library.list(dir, self.query.as_ref(), false);
-            let relat_dir = dir.strip_prefix(home).unwrap_or(dir).to_path_buf();
-            let mut entries = Vec::new();
-            if dir != home {
-                if let Some(parent) = dir.parent() {
-                    entries.push(Entry::Parent(parent.to_path_buf()));
-                }
+    /// A folder: the way up, its folders with how many books each holds, its own books.
+    fn folder_entries(&self, context: &Context) -> Vec<Entry> {
+        let home = &context.library.home;
+        let dir = &self.current_directory;
+        let (files, dirs) = context.library.list_ref(dir, self.query.as_ref(), false);
+        let relat_dir = dir.strip_prefix(home).unwrap_or(dir).to_path_buf();
+        let mut entries = Vec::new();
+        if dir != home {
+            if let Some(parent) = dir.parent() {
+                entries.push(Entry::Parent(parent.to_path_buf()));
             }
-            for path in dirs {
-                let relat = path.strip_prefix(home).unwrap_or(&path).to_path_buf();
-                let count = files.iter().filter(|info| info.file.path.starts_with(&relat)).count();
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                entries.push(Entry::Dir { path, name, count });
-            }
-            entries.extend(files.into_iter()
-                                .filter(|info| info.file.path.parent() == Some(relat_dir.as_path()))
-                                .filter(|info| tab_ok(info))
-                                .map(Entry::Book));
-            return entries;
         }
+        // One pass over the books for every folder's count (it was one per folder).
+        let counts = folder_counts(files.iter().map(|info| info.file.path.as_path()), &relat_dir);
+        for path in dirs {
+            let relat = path.strip_prefix(home).unwrap_or(&path);
+            let count = counts.get(relat).copied().unwrap_or(0);
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            entries.push(Entry::Dir { path, name, count });
+        }
+        entries.extend(files.into_iter()
+                            .filter(|info| info.file.path.parent() == Some(relat_dir.as_path()))
+                            .filter(|info| self.tab.keeps(info))
+                            .map(|info| Entry::Book(info.into_owned())));
+        entries
+    }
 
-        let mut books = self.all_books(context);
+    /// The books of a list (every book, a section's, a search's), in its order. Only the
+    /// ones that are kept are copied.
+    fn book_entries(&self, books: &[&Info]) -> Vec<Entry> {
+        let tab_ok = |info: &Info| self.tab.keeps(info);
+        let mut books: Vec<&Info> = books.to_vec();
         // Not twice on one screen: the Library screen's Recently Added books are in their row
         // above the others, Home's book in progress in its card (unless it's the only one).
         let elsewhere: Vec<PathBuf> = if self.shows_recent_row(books.len()) && self.query.is_none() &&
@@ -910,7 +1409,7 @@ impl Home {
             },
             _ => (),
         }
-        books.into_iter().filter(|info| tab_ok(info)).map(Entry::Book).collect()
+        books.into_iter().filter(|info| tab_ok(info)).map(|info| Entry::Book(info.clone())).collect()
     }
 
     /// The Library screen's Recently Added row, above the filters, for a library of `count`
@@ -935,21 +1434,22 @@ impl Home {
     /// The books of Home's two shelves: some picked at random (`shelf_seed`), then the
     /// ones added last; and how many are on the first. The book of the "continue
     /// reading" card isn't picked.
-    fn shelf_entries(&self, context: &Context) -> (Vec<Entry>, usize) {
+    fn shelf_entries(&self, books: &[&Info]) -> (Vec<Entry>, usize) {
         let (size, single) = self.panel_index()
             .and_then(|i| self.child(i).downcast_ref::<LibraryPanel>())
             .map_or((4, false), |panel| (panel.shelf_size(), panel.single_shelf()));
-        let mut books = self.all_books(context);
-        let current = continue_reading(&books).map(|info| info.file.path);
+        let current = continue_reading(books).map(|info| &info.file.path);
+        // The shelves' books alone are copied, at the end.
+        let mut books: Vec<&Info> = books.to_vec();
         books.sort_by(|a, b| b.added.cmp(&a.added));
-        let recent: Vec<Info> = books.drain(..size.min(books.len())).collect();
+        let recent: Vec<&Info> = books.drain(..size.min(books.len())).collect();
         // Room for one shelf only: the books added lately.
         if single {
-            return (recent.into_iter().map(Entry::Book).collect(), 0);
+            return (recent.into_iter().map(|info| Entry::Book(info.clone())).collect(), 0);
         }
-        books.retain(|info| Some(&info.file.path) != current.as_ref());
+        books.retain(|info| Some(&info.file.path) != current);
         // The books being read, the one read last first; then books picked at random.
-        let (mut reading, mut books): (Vec<Info>, Vec<Info>) = books.into_iter()
+        let (mut reading, mut books): (Vec<&Info>, Vec<&Info>) = books.into_iter()
             .partition(|info| info.reader.as_ref().is_some_and(|r| !r.finished));
         reading.sort_by(|a, b| b.reader.as_ref().unwrap().opened.cmp(&a.reader.as_ref().unwrap().opened));
         reading.truncate(size);
@@ -963,7 +1463,7 @@ impl Home {
         books.truncate(picks);
         reading.extend(books);
         let first = reading.len();
-        (reading.into_iter().chain(recent).map(Entry::Book).collect(), first)
+        (reading.into_iter().chain(recent).map(|info| Entry::Book(info.clone())).collect(), first)
     }
 
     /// Recomputes the visible entries and updates the grid.
@@ -977,14 +1477,17 @@ impl Home {
             self.rebuild(hub, rq, context);
             return;
         }
-        let shelves = self.shows_shelves().then(|| self.shelf_entries(context));
+        let listing = self.list_entries(None, context);
+        self.show_entries(listing, reset_page, hub, rq, context);
+    }
+
+    /// Puts what `list_entries` found in the panel.
+    fn show_entries(&mut self, (entries, shelf): (Vec<Entry>, Option<usize>), reset_page: bool,
+                    hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         if let Some(panel) = self.panel_index().and_then(|i| self.children[i].downcast_mut::<LibraryPanel>()) {
-            panel.set_shelves(shelves.as_ref().map(|s| s.1));
+            panel.set_shelves(shelf);
         }
-        self.entries = match shelves {
-            Some((entries, _)) => entries,
-            None => self.compute_entries(context),
-        };
+        self.entries = entries;
         self.pages_count = self.pages_for(self.entries.len());
         if reset_page {
             self.current_page = 0;
@@ -1027,8 +1530,11 @@ impl Home {
                          !self.browsing_folders() && !self.search_visible;
         if self.mode == Mode::Library {
             let section = self.library_section;
-            let books: Vec<Info> = self.all_books(context).into_iter().filter(|i| in_section(section, i)).collect();
-            let counts = library::filter_counts(&books);
+            let counts = {
+                let (listed, _) = context.library.list_ref(&context.library.home, self.query.as_ref(), false);
+                let books: Vec<&Info> = listed.iter().map(|info| info.as_ref()).filter(|i| in_section(section, i)).collect();
+                library::filter_counts(&books)
+            };
             let sort = library::sort_label(self.sort_method);
             let tab = self.tab;
             for bar in self.children.iter_mut().filter_map(|c| c.downcast_mut::<FilterBar>()) {
@@ -1072,38 +1578,30 @@ impl Home {
     }
 
     /// Title of the chapter at the reading position of `info` and the first words of the
-    /// page there, when known. Otherwise, starts looking for them.
-    fn chapter(&mut self, info: &Info, hub: &Hub, context: &Context) -> Option<(String, String)> {
+    /// page there, when known: from this session, or from the note kept beside the book's
+    /// cover (Titos starts again after every app). Otherwise, once per position, how to read
+    /// them from the book's document (`PreparedSlot::prepare_in_background`).
+    fn chapter(&mut self, info: &Info, hub: &Hub, context: &Context) -> (Option<(String, String)>, Option<Inspect>) {
         let path = &info.file.path;
-        let offset = info.reader.as_ref()?.current_page;
+        let Some(offset) = info.reader.as_ref().map(|r| r.current_page) else { return (None, None) };
         let key = (path.clone(), offset);
-        if let Some(title) = self.chapters.get(&key) {
-            return Some(title.clone());
+        if let Some(chapter) = self.chapters.get(&key) {
+            return (Some(chapter.clone()), None);
         }
         // Only ask once: some books have no table of contents.
-        if !self.chapter_requests.insert(key) {
-            return None;
+        if !self.chapter_requests.insert(key.clone()) {
+            return (None, None);
         }
-        let hub = hub.clone();
-        let path = path.clone();
-        let full_path = context.library.home.join(&path);
-        // The page as the reader will show it.
-        let layout = layout_settings(info.reader.as_ref(), &context.settings, context.display.dims);
-        thread::spawn(move || {
-            let _guard = EXCLUSIVE_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(mut doc) = book::open(&full_path) {
-                doc.set_layout(&layout);
-                let toc = doc.toc();
-                let title = doc.chapter(offset, &toc)
-                    .map(|(entry, _)| entry.title.trim().to_string())
-                    .unwrap_or_default();
-                let excerpt = page_excerpt(doc.as_mut(), offset);
-                if !title.is_empty() || !excerpt.is_empty() {
-                    hub.send(Event::Home(Action::Chapter(path, offset, title, excerpt))).ok();
-                }
+        let note_path = chapter_note_path(context, path);
+        if let Some(note) = ChapterNote::load(&note_path, offset) {
+            if note.is_empty() {
+                return (None, None);
             }
-        });
-        None
+            let chapter = (note.title, note.excerpt);
+            self.chapters.insert(key, chapter.clone());
+            return (Some(chapter), None);
+        }
+        (None, Some(chapter_inspect(hub.clone(), path.clone(), offset, note_path)))
     }
 
     // ---------------------------------------------------------------- Navigation
@@ -1697,16 +2195,64 @@ impl Home {
         }
     }
 
+    /// The Feed is open: its articles, if the last fetch is half an hour old; or the full
+    /// texts an unattended fetch left for now.
     fn fetch_feeds_if_stale(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         let now = chrono::Utc::now().timestamp();
-        if self.feeds_last_fetch.is_none_or(|t| now - t > FEEDS_MAX_AGE) {
-            self.fetch_feeds(None, false, hub, rq, context);
+        if feeds_due(now, self.feeds_last_fetch, self.feeds_last_failure, FEEDS_MAX_AGE) {
+            self.fetch_feeds(None, false, true, hub, rq, context);
+        } else if self.feeds_articles_due && context.online && !self.feeds_fetching {
+            self.feeds_articles_due = false;
+            if let Some(fetched) = self.feeds_last_fetch {
+                remember_feeds_fetch(fetched, false);
+            }
+            let items = self.feed_store().items.clone();
+            let hub = hub.clone();
+            thread::spawn(move || {
+                let saved = prefetch_articles(items);
+                if saved > 0 {
+                    println!("Prefetched {} articles.", saved);
+                    hub.send(Event::Home(Action::ArticlesPrefetched)).ok();
+                }
+            });
         }
+    }
+
+    /// Nobody asked (`Action::FeedsCheck`: Titos started, the Kindle woke up or Wi-Fi came
+    /// back, maybe under a book): the feeds every few hours only, without the articles' full
+    /// texts, and not at all when `home.feeds-auto-refresh` is off. With the Feed open, as if
+    /// it had just been opened.
+    fn check_feeds(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
+        if !context.online {
+            return;
+        }
+        if self.mode == Mode::Feeds {
+            self.fetch_feeds_if_stale(hub, rq, context);
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        if !context.settings.home.feeds_auto_refresh || self.feeds_fetching ||
+           !feeds_due(now, self.feeds_last_fetch, self.feeds_last_failure, FEEDS_UNATTENDED_MAX_AGE) {
+            return;
+        }
+        // The store (every article's entry) is read on a thread: a page may be turning.
+        if self.feeds.is_none() {
+            if !std::mem::replace(&mut self.feeds_loading, true) {
+                let hub = hub.clone();
+                thread::spawn(move || {
+                    let store = FeedStore::load();
+                    hub.send(Event::Home(Action::FeedsLoaded(Arc::new(Mutex::new(Some(store)))))).ok();
+                });
+            }
+            return;
+        }
+        self.fetch_feeds(None, false, false, hub, rq, context);
     }
 
     /// Downloads the feeds (or only `only`) in the background. The results come back as
     /// `Action::FeedFetched`, then `Action::FeedsDone`, then `Action::FeedThumbs`.
-    fn fetch_feeds(&mut self, only: Option<Vec<String>>, manual: bool, hub: &Hub, rq: &mut RenderQueue, _context: &mut Context) {
+    /// `articles`: the articles' full texts too, once the lists are in.
+    fn fetch_feeds(&mut self, only: Option<Vec<String>>, manual: bool, articles: bool, hub: &Hub, rq: &mut RenderQueue, _context: &mut Context) {
         if self.feeds_fetching {
             return;
         }
@@ -1718,6 +2264,7 @@ impl Home {
         }
         self.feeds_fetching = true;
         self.feeds_manual = manual;
+        self.feeds_unattended = !articles;
         self.set_feeds_status("Updating…".to_string(), rq);
         let hub = hub.clone();
         thread::spawn(move || {
@@ -1792,7 +2339,11 @@ impl Home {
                 hub.send(Event::Home(Action::FeedThumbs)).ok();
             }
             // Full texts last: the list is complete by then, and articles open instantly
-            // (offline too) instead of showing the feed's summary.
+            // (offline too) instead of showing the feed's summary. Not for a fetch nobody
+            // asked for: up to 25 pages per site, while a book is being read.
+            if !articles {
+                return;
+            }
             let items: Vec<Item> = results.into_iter().filter_map(|r| r.items.ok()).flatten().collect();
             let saved = prefetch_articles(items);
             if saved > 0 {
@@ -1838,7 +2389,7 @@ impl Home {
                 }
             },
             FeedsAction::ItemMenu(id, rect) => self.toggle_article_menu(id, *rect, rq, context),
-            FeedsAction::Refresh => self.fetch_feeds(None, true, hub, rq, context),
+            FeedsAction::Refresh => self.fetch_feeds(None, true, true, hub, rq, context),
             FeedsAction::Search => self.toggle_search(None, hub, rq, context),
             FeedsAction::More(rect) => self.toggle_feeds_menu(*rect, rq, context),
         }
@@ -1971,6 +2522,10 @@ impl Home {
         if !feeds.is_empty() {
             entries.push(EntryKind::SubMenu("Remove Feed".to_string(), feeds));
         }
+        // Every few hours, when the Kindle wakes or Wi-Fi comes back; else only with the Feed open.
+        entries.push(EntryKind::Separator);
+        entries.push(EntryKind::CheckBox("Update in Background".to_string(), EntryId::FeedToggleAuto,
+                                         context.settings.home.feeds_auto_refresh));
         let menu = Menu::new(rect, ViewId::FeedsMenu, MenuKind::DropDown, entries, context);
         rq.add(RenderData::new(menu.id(), *menu.rect(), UpdateMode::Gui));
         self.children.push(Box::new(menu) as Box<dyn View>);
@@ -2055,14 +2610,16 @@ impl Home {
             if !trash_path.is_dir() {
                 fs::create_dir(&trash_path)?;
             }
-            let mut trash = Library::new(trash_path, LibraryMode::Database)?;
+            let mut trash = open_trash(trash_path, &context.settings.import)?;
+            let before: FxHashSet<PathBuf> = trash.paths.keys().cloned().collect();
             context.library.move_to(path, &mut trash)?;
-            let (mut files, _) = trash.list(&trash.home, None, false);
+            let (files, _) = trash.list(&trash.home, None, false);
             let mut size = files.iter().map(|info| info.file.size).sum::<u64>();
             if size > context.settings.home.max_trash_size {
-                sort(&mut files, SortMethod::Added, true);
-                while size > context.settings.home.max_trash_size {
-                    let info = files.pop().unwrap();
+                for info in erased_first(files, &before) {
+                    if size <= context.settings.home.max_trash_size {
+                        break;
+                    }
                     if let Err(e) = trash.remove(&info.file.path) {
                         eprintln!("Can't erase {}: {:#}", info.file.path.display(), e);
                         break;
@@ -2080,7 +2637,7 @@ impl Home {
 
     fn empty_trash(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         let trash_path = context.library.home.join(TRASH_DIRNAME);
-        let mut trash = match Library::new(trash_path, LibraryMode::Database) {
+        let mut trash = match open_trash(trash_path, &context.settings.import) {
             Ok(trash) => trash,
             Err(e) => {
                 eprintln!("Can't load trash: {:#}.", e);
@@ -2116,6 +2673,8 @@ impl Home {
             return;
         }
         let library_settings = context.settings.libraries[index].clone();
+        // Not while the import thread saves it; and from here on that thread leaves it alone.
+        let mut shown = shown_library();
         let library = match Library::new(&library_settings.path, library_settings.mode) {
             Ok(library) => library,
             Err(e) => {
@@ -2123,7 +2682,10 @@ impl Home {
                 return;
             },
         };
+        // The one left is saved before that thread may read it.
         context.library.flush();
+        shown.set(&library.home);
+        drop(shown);
         context.library = library;
         context.settings.selected_library = index;
         self.sort_method = library_settings.sort_method;
@@ -2137,6 +2699,14 @@ impl Home {
         self.chapters.clear();
         self.chapter_requests.clear();
         self.rebuild(hub, rq, context);
+        // A library whose database was set aside (now, or at a start the import didn't
+        // outlast) starts empty: its books are listed again, as at Titos' start.
+        if context.library.db_set_aside {
+            for message in startup_notices(context) {
+                hub.send(Event::Notify(message)).ok();
+            }
+            import_in_background(hub, context);
+        }
     }
 
     fn reseed(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
@@ -2176,7 +2746,9 @@ pub(crate) fn book_cover(info: &Info, hub: &Hub, context: &Context) -> PathBuf {
     let cover = cover_path(context, &info.file.path);
     if !cover.exists() {
         let mut pending = PENDING_COVERS.lock().unwrap_or_else(|e| e.into_inner());
-        if pending.insert(cover.clone()) {
+        // Once per session and book: the marker of a book that has no cover (the books
+        // without one were opened again after every restart).
+        if pending.insert(cover.clone()) && !no_cover_marker(&cover).exists() {
             let job = CoverJob { hub: hub.clone(), path: info.file.path.clone(),
                                  full_path: context.library.home.join(&info.file.path), cover: cover.clone() };
             COVER_JOBS.lock().unwrap_or_else(|e| e.into_inner()).send(job).ok();
@@ -2209,20 +2781,55 @@ lazy_static! {
 // Written next to the cover, then renamed: a cover is whole or isn't there.
 fn make_cover(job: &CoverJob) {
     let _guard = EXCLUSIVE_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(pixmap) = book::open(&job.full_path).and_then(|mut doc| {
-        doc.thumbnail(COVER_WIDTH as u32, COVER_HEIGHT as u32, CURRENT_DEVICE.color_samples())
-    }) else {
-        return;
-    };
+    // A book that can't be opened gets no marker: it may be half copied, or its folder not
+    // there for a moment; it's tried again at the next start. Only a book that opens and has
+    // no cover to give is remembered as such, under its fingerprint.
+    let Some(mut doc) = book::open(&job.full_path) else { return };
+    let pixmap = doc.thumbnail(COVER_WIDTH as u32, COVER_HEIGHT as u32, CURRENT_DEVICE.color_samples());
+    drop(doc);
     if let Some(parent) = job.cover.parent() {
         fs::create_dir_all(parent).ok();
     }
+    let Some(pixmap) = pixmap else {
+        fs::write(no_cover_marker(&job.cover), b"").ok();
+        return;
+    };
     let part = job.cover.with_extension("png.part");
     if pixmap.save(&part.to_string_lossy()).is_ok() && fs::rename(&part, &job.cover).is_ok() {
+        fs::remove_file(no_cover_marker(&job.cover)).ok();
         job.hub.send(Event::RefreshBookPreview(job.path.clone(), Some(job.cover.clone()))).ok();
     } else {
         fs::remove_file(&part).ok();
     }
+}
+
+/// The books of a trash that's over its limit, in the order they're erased: the oldest first,
+/// and never one that wasn't there `before` (the book just moved to it).
+fn erased_first(mut files: Vec<Info>, before: &FxHashSet<PathBuf>) -> Vec<Info> {
+    files.retain(|info| before.contains(&info.file.path));
+    sort(&mut files, SortMethod::Added, false);
+    files
+}
+
+/// The trash's library. No import ever runs on it (a hidden folder, not one of the settings'
+/// libraries), so a database of its own that was damaged and set aside is listed again here,
+/// from the files: left empty, the trash forgot every book but the one just moved to it, and
+/// none was erased past the size limit.
+fn open_trash(path: PathBuf, settings: &crate::settings::ImportSettings) -> Result<Library, Error> {
+    let mut trash = Library::new(path, LibraryMode::Database)?;
+    if trash.db_set_aside {
+        // Only what the limit needs (the files, their sizes): no book is opened for its title.
+        let settings = crate::settings::ImportSettings { metadata_kinds: Default::default(), ..settings.clone() };
+        trash.import(&settings);
+        // Listed now, not added now: as old as their files, for the order they're erased in.
+        let home = trash.home.clone();
+        for info in trash.db.values_mut() {
+            if let Ok(time) = home.join(&info.file.path).metadata().and_then(|md| md.modified()) {
+                info.added = chrono::DateTime::<chrono::Local>::from(time).naive_local();
+            }
+        }
+    }
+    Ok(trash)
 }
 
 /// The files and folders in the trash, its library's own files (hidden) left out.
@@ -2239,6 +2846,143 @@ fn cover_path(context: &Context, path: &Path) -> PathBuf {
     thumb.with_file_name(format!("{}-cover.png", stem))
 }
 
+/// The layout the settings name, and whether this screen can use it.
+#[derive(Debug)]
+struct LayoutChoice {
+    /// `None`: the classic layout.
+    chosen: Option<Layout>,
+    /// It puts a component on the screen as it is now (`decide`).
+    fits: bool,
+    /// The reader was told it gave way to the classic one.
+    told: bool,
+}
+
+impl LayoutChoice {
+    fn new(chosen: Option<Layout>) -> LayoutChoice {
+        LayoutChoice { chosen, fits: true, told: false }
+    }
+
+    /// The layout in use: the chosen one where it fits, the classic one (`None`) elsewhere.
+    fn get(&self) -> Option<&Layout> {
+        self.chosen.as_ref().filter(|_| self.fits)
+    }
+
+    /// Whether the layout is used in `area` (Home's, as the screen is turned now). What to
+    /// tell the reader, the first time it isn't.
+    fn decide(&mut self, area: Rectangle) -> Option<String> {
+        let layout = self.chosen.as_ref()?;
+        self.fits = layout_has_content(layout, area);
+        if self.fits || self.told {
+            return None;
+        }
+        self.told = true;
+        Some(format!("The \u{201C}{}\u{201D} layout has nothing to show on this screen: Home uses the classic one.", layout.name.trim()))
+    }
+}
+
+/// Where the blocks of `layout` go in `area`, the drawings the icon pack doesn't have left out.
+fn place_layout(layout: &Layout, area: Rectangle) -> Vec<home_layout::Placed<'_>> {
+    let metrics = Metrics { px: &|v| px(v), card_inset: widgets::card_inset() };
+    let shown = |b: &Block| b.kind != BlockKind::Art || b.art.as_deref().and_then(art_slot).is_some_and(art::has);
+    home_layout::place(layout, area, &metrics, &shown)
+}
+
+/// Whether `layout` puts a component in `area`: something to read or to tap, not only
+/// drawings, frames and room.
+fn layout_has_content(layout: &Layout, area: Rectangle) -> bool {
+    place_layout(layout, area).iter().any(|p| match p.block.kind {
+        BlockKind::Greeting | BlockKind::Banner | BlockKind::Reading | BlockKind::Library |
+        BlockKind::Activity | BlockKind::Recent | BlockKind::Suggestions => true,
+        // The dashboard's three, or the apps listed that Titos knows.
+        BlockKind::Shortcuts => p.block.apps.is_empty() || p.block.apps.iter().any(|a| shortcut_tile(a).is_some()),
+        _ => false,
+    })
+}
+
+/// Reads the chapter and the first words of the page at `offset` from the book's document,
+/// keeps them beside its cover and tells Home (`Action::Chapter`).
+///
+/// The document is the one being prepared for "Read" (`PreparedSlot`): when that gives way
+/// to another book's, or the book can't be opened, this is dropped without being run. Home
+/// is told then too (`Action::ChapterDropped`), or the position, asked for once, would stay
+/// without its chapter for the whole session.
+fn chapter_inspect(hub: Hub, path: PathBuf, offset: usize, note_path: PathBuf) -> Inspect {
+    struct Asked {
+        hub: Hub,
+        path: PathBuf,
+        offset: usize,
+        answered: bool,
+    }
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            if !self.answered {
+                self.hub.send(Event::Home(Action::ChapterDropped(self.path.clone(), self.offset))).ok();
+            }
+        }
+    }
+    let mut asked = Asked { hub, path, offset, answered: false };
+    Box::new(move |doc: &mut dyn Book| {
+        asked.answered = true;
+        let toc = doc.toc();
+        let title = doc.chapter(offset, &toc)
+            .map(|(entry, _)| entry.title.trim().to_string())
+            .unwrap_or_default();
+        let excerpt = page_excerpt(doc, offset);
+        let note = ChapterNote { offset, title, excerpt };
+        // Kept even when there's nothing to show: the book isn't looked at again.
+        note.save(&note_path);
+        if !note.is_empty() {
+            asked.hub.send(Event::Home(Action::Chapter(asked.path.clone(), offset, note.title, note.excerpt))).ok();
+        }
+    })
+}
+
+/// Beside a book's cover: the marker of a book that has none (`Library::cover_extras`).
+fn no_cover_marker(cover: &Path) -> PathBuf {
+    cover.with_extension("none")
+}
+
+/// Where the chapter and first words of a book are kept, beside its cover.
+fn chapter_note_path(context: &Context, path: &Path) -> PathBuf {
+    let thumb = context.library.thumbnail_preview(path);
+    let stem = thumb.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    thumb.with_file_name(format!("{}-chapter.json", stem))
+}
+
+/// What the "continue reading" card says of a book where it was left (`offset`): the
+/// chapter's title and the first words of the page. One per book, named by its fingerprint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ChapterNote {
+    offset: usize,
+    title: String,
+    excerpt: String,
+}
+
+impl ChapterNote {
+    /// The note at `path`, when it's about `offset` (the book wasn't read further since).
+    fn load(path: &Path, offset: usize) -> Option<ChapterNote> {
+        let note: ChapterNote = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        (note.offset == offset).then_some(note)
+    }
+
+    // Written next to the note, then renamed: a note is whole or isn't there.
+    fn save(&self, path: &Path) {
+        let Ok(text) = serde_json::to_vec(self) else { return };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).ok();
+        }
+        let part = path.with_extension("json.part");
+        if fs::write(&part, text).is_err() || fs::rename(&part, path).is_err() {
+            fs::remove_file(&part).ok();
+        }
+    }
+
+    /// Nothing to show: a book without a table of contents, on a page without words.
+    fn is_empty(&self) -> bool {
+        self.title.is_empty() && self.excerpt.is_empty()
+    }
+}
+
 /// Whether a list of the side navigation has the book (those that aren't lists have
 /// every book).
 fn in_section(section: Section, info: &Info) -> bool {
@@ -2251,11 +2995,30 @@ fn in_section(section: Section, info: &Info) -> bool {
 }
 
 /// The book that was opened last and isn't finished.
-fn continue_reading(books: &[Info]) -> Option<Info> {
-    books.iter()
+fn continue_reading<'a>(books: &[&'a Info]) -> Option<&'a Info> {
+    books.iter().copied()
          .filter(|info| info.reader.as_ref().is_some_and(|r| !r.finished))
          .max_by_key(|info| info.reader.as_ref().unwrap().opened)
-         .cloned()
+}
+
+/// The books a component keeps all of (Insights).
+fn owned(books: &[&Info]) -> Vec<Info> {
+    books.iter().map(|info| (*info).clone()).collect()
+}
+
+/// How many of the books at `files` (paths in the library) each folder of `dir` holds, however
+/// deep: by the folder's path in the library.
+fn folder_counts<'a>(files: impl Iterator<Item = &'a Path>, dir: &Path) -> FxHashMap<PathBuf, usize> {
+    let mut counts = FxHashMap::default();
+    for file in files {
+        let Ok(relat) = file.strip_prefix(dir) else { continue };
+        let mut compos = relat.components();
+        // A book of `dir` itself has one component: its name.
+        if let (Some(first), Some(_)) = (compos.next(), compos.next()) {
+            *counts.entry(dir.join(first.as_os_str())).or_insert(0) += 1;
+        }
+    }
+    counts
 }
 
 /// The title of the books with highlights.
@@ -2371,9 +3134,14 @@ impl View for Home {
                         self.feeds_fetching = false;
                         let now = chrono::Utc::now().timestamp();
                         // Nothing came (Wi-Fi not quite back after a wake): try again in a minute.
-                        self.feeds_last_fetch = Some(if *failed == *total { now - FEEDS_MAX_AGE + 60 } else { now });
-                        if *failed != *total {
-                            remember_feeds_fetch(now);
+                        if *failed == *total {
+                            self.feeds_last_failure = Some(now);
+                        } else {
+                            self.feeds_last_fetch = Some(now);
+                            self.feeds_last_failure = None;
+                            // Without the articles' texts: they're fetched when the Feed is opened.
+                            self.feeds_articles_due = self.feeds_unattended;
+                            remember_feeds_fetch(now, self.feeds_articles_due);
                         }
                         self.feed_store().save_items();
                         let status = if *failed == *total { "Offline".to_string() } else { updated_label(now, &context.settings.time_format) };
@@ -2396,13 +3164,28 @@ impl View for Home {
                             self.refresh_feeds(false, rq);
                         }
                     },
-                    Action::FeedsCheck => if context.online {
-                        self.fetch_feeds_if_stale(hub, rq, context);
+                    Action::FeedsCheck => self.check_feeds(hub, rq, context),
+                    Action::FeedsLoaded(store) => {
+                        self.feeds_loading = false;
+                        let store = store.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        // Unless the Feed was opened meanwhile, and read it itself.
+                        if self.feeds.is_none() {
+                            self.feeds = store;
+                        }
+                        self.check_feeds(hub, rq, context);
                     },
+                    // New books, or books gone: everything that shows the library.
+                    Action::Imported(result) => if finish_import(result, hub, context) {
+                        self.reseed(hub, rq, context);
+                    },
+                    Action::ImportAgain => import_in_background(hub, context),
                     Action::FeedThumbs => {
                         if let Some(index) = self.feeds_panel_index() {
                             self.children[index].downcast_ref::<FeedsPanel>().unwrap().refresh_thumbs(rq);
                         }
+                    },
+                    Action::ChapterDropped(path, offset) => {
+                        self.chapter_requests.remove(&(path.clone(), *offset));
                     },
                     Action::Chapter(path, offset, title, excerpt) => {
                         self.chapters.insert((path.clone(), *offset), (title.clone(), excerpt.clone()));
@@ -2517,6 +3300,11 @@ impl View for Home {
                 self.open_full_page(id, hub, rq);
                 true
             },
+            Event::Select(EntryId::FeedToggleAuto) => {
+                // Saved with the settings, at the next sleep or quit.
+                context.settings.home.feeds_auto_refresh = !context.settings.home.feeds_auto_refresh;
+                true
+            },
             Event::Select(EntryId::FeedMarkAllRead) => {
                 self.confirm("Mark every article as read?".to_string(), EntryId::FeedMarkAllRead, rq, context);
                 true
@@ -2544,7 +3332,7 @@ impl View for Home {
                     Ok(()) => {
                         let url = self.feed_store().feeds.last().map(|f| vec![f.url.clone()]);
                         self.refresh_feeds(false, rq);
-                        self.fetch_feeds(url, true, hub, rq, context);
+                        self.fetch_feeds(url, true, true, hub, rq, context);
                     },
                     Err(e) => self.notify(format!("Can't add the feed: {}.", e), hub, rq, context),
                 }
@@ -2554,7 +3342,7 @@ impl View for Home {
                 let added = self.feed_store().add_category(name);
                 if !added.is_empty() {
                     self.refresh_feeds(false, rq);
-                    self.fetch_feeds(Some(added), true, hub, rq, context);
+                    self.fetch_feeds(Some(added), true, true, hub, rq, context);
                 }
                 true
             },
@@ -2792,27 +3580,433 @@ impl View for Home {
 
 /// When the feeds were last fetched, kept across Titos' restarts (it starts again after every
 /// app): without it, each return from Notes or the Calendar downloaded all the feeds again.
+/// And whether that fetch left the articles' full texts for later (an unattended one).
 /// In `/tmp`: gone with a reboot, and no write to the flash.
 #[cfg(not(feature = "emulator"))]
 const FEEDS_FETCHED_FILE: &str = "/tmp/titos_feeds_fetched";
+#[cfg_attr(feature = "emulator", allow(dead_code))]
+const ARTICLES_DUE: &str = "articles-due";
 
-#[cfg(not(feature = "emulator"))]
-fn remembered_feeds_fetch() -> Option<i64> {
-    let then: i64 = std::fs::read_to_string(FEEDS_FETCHED_FILE).ok()?.trim().parse().ok()?;
+/// `<seconds>` or `<seconds> articles-due`, as `remember_feeds_fetch` writes it.
+#[cfg_attr(feature = "emulator", allow(dead_code))]
+fn parse_feeds_fetch(text: &str, now: i64) -> Option<(i64, bool)> {
+    let mut words = text.split_whitespace();
+    let then: i64 = words.next()?.parse().ok()?;
     // Not from a clock that has since been set back.
-    (then <= chrono::Utc::now().timestamp()).then_some(then)
+    (then <= now).then_some((then, words.next() == Some(ARTICLES_DUE)))
 }
 
 #[cfg(not(feature = "emulator"))]
-fn remember_feeds_fetch(now: i64) {
-    std::fs::write(FEEDS_FETCHED_FILE, now.to_string()).ok();
+fn remembered_feeds_fetch() -> Option<(i64, bool)> {
+    parse_feeds_fetch(&std::fs::read_to_string(FEEDS_FETCHED_FILE).ok()?, chrono::Utc::now().timestamp())
+}
+
+#[cfg(not(feature = "emulator"))]
+fn remember_feeds_fetch(now: i64, articles_due: bool) {
+    let text = if articles_due { format!("{} {}", now, ARTICLES_DUE) } else { now.to_string() };
+    std::fs::write(FEEDS_FETCHED_FILE, text).ok();
 }
 
 #[cfg(feature = "emulator")]
-fn remembered_feeds_fetch() -> Option<i64> {
+fn remembered_feeds_fetch() -> Option<(i64, bool)> {
     None
 }
 
 #[cfg(feature = "emulator")]
-fn remember_feeds_fetch(_now: i64) {
+fn remember_feeds_fetch(_now: i64, _articles_due: bool) {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_layout_without_a_component_isnt_used() {
+        let area = rect![0, 60, 1264, 1508];
+        let layout = |rows: &str| home_layout::parse(&format!("name = \"Test\"\n{}", rows)).unwrap();
+        // Titos' own layouts have theirs.
+        for id in ["dashboard", "wibu"] {
+            assert!(layout_has_content(&home_layout::load(id).unwrap(), area), "{}", id);
+        }
+        assert!(layout_has_content(&layout("[[row]]\nheight = 400\nblocks = [{ kind = \"library\" }]\n"), area));
+        // Room alone, a row taller than the screen allows.
+        assert!(!layout_has_content(&layout("[[row]]\nheight = 400\nblocks = [{ kind = \"space\" }]\n"), area));
+        assert!(!layout_has_content(&layout("[[row]]\nheight = \"rest\"\nmin-height = 2000\nblocks = [{ kind = \"library\" }]\n"), area));
+        // The same row on a screen with no room for it.
+        assert!(!layout_has_content(&layout("[[row]]\nheight = 400\nmin-height = 400\nblocks = [{ kind = \"library\" }]\n"),
+                                    rect![0, 60, 1264, 300]));
+    }
+
+    #[test]
+    fn the_library_card_keeps_the_librarys_order_under_every_filter() {
+        use crate::metadata::ReaderInfo;
+        // Forty books; far down the list, a favorite, then one that's read and a favorite.
+        let mut library: Vec<Info> = (0..40).map(|n| Info {
+            file: crate::metadata::FileInfo { path: PathBuf::from(format!("{:02}.epub", n)), .. Default::default() },
+            .. Default::default()
+        }).collect();
+        library[20].favorite = true;
+        library[30].favorite = true;
+        library[30].reader = Some(ReaderInfo::default());
+        library[35].reader = Some(ReaderInfo::default());
+        let books: Vec<&Info> = library.iter().collect();
+        let shown = LibraryCard::candidates(&books);
+        let under = |tab: Tab| shown.iter().filter(|i| tab.keeps(i))
+            .map(|i| i.file.path.to_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(under(Tab::Favorites), ["20.epub", "30.epub"]);
+        assert_eq!(under(Tab::Reading), ["30.epub", "35.epub"]);
+        assert_eq!(under(Tab::All)[..15], (0..15).map(|n| format!("{:02}.epub", n)).collect::<Vec<_>>()[..]);
+        // Each filter's first books are all there, and nothing else.
+        assert_eq!(shown.len(), 18);
+    }
+
+    #[test]
+    fn a_book_that_cant_be_opened_gets_no_cover_marker() {
+        let dir = std::env::temp_dir().join(format!("titos-cover-marker-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).unwrap();
+        // Half copied: not a book yet.
+        let book = dir.join("half.epub");
+        fs::write(&book, "PK not a whole archive").unwrap();
+        let (hub, _events) = std::sync::mpsc::channel();
+        let cover = dir.join("previews").join("0123456789ABCDEF-cover.png");
+        make_cover(&CoverJob { hub, path: PathBuf::from("half.epub"), full_path: book, cover: cover.clone() });
+        assert!(!cover.exists());
+        assert!(!no_cover_marker(&cover).exists(), "a book that can't be opened is never tried again");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_chapter_that_was_never_read_can_be_asked_for_again() {
+        use crate::document::prepared::{PreparedSlot, LayoutSettings};
+        let (hub, events) = std::sync::mpsc::channel();
+        let note = std::env::temp_dir().join(format!("titos-chapter-dropped-{}.json", std::process::id()));
+        // Its book can't be opened: the look-up is dropped by the preparing thread.
+        let slot = PreparedSlot::default();
+        slot.prepare_in_background(PathBuf::from("/nonexistent/a.epub"), LayoutSettings::default(), 7,
+                                   Some(chapter_inspect(hub.clone(), PathBuf::from("a.epub"), 7, note.clone())));
+        match events.recv_timeout(Duration::from_secs(5)) {
+            Ok(Event::Home(Action::ChapterDropped(path, 7))) => assert_eq!(path, Path::new("a.epub")),
+            other => panic!("Home wasn't told the chapter was never read: {:?}", other.map(|_| ())),
+        }
+        // Given way to another book before it started.
+        drop(chapter_inspect(hub, PathBuf::from("b.epub"), 9, note.clone()));
+        assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(Event::Home(Action::ChapterDropped(_, 9)))));
+        assert!(!note.exists());
+    }
+
+    #[test]
+    fn a_layout_is_back_where_it_fits() {
+        // Tall enough upright, not on its side.
+        let layout = home_layout::parse("name = \"Tall\"\n[[row]]\nheight = 1200\nmin-height = 1200\nblocks = [{ kind = \"library\" }]\n").unwrap();
+        let (upright, turned) = (rect![0, 60, 1264, 1508], rect![0, 60, 1680, 1092]);
+        let mut choice = LayoutChoice::new(Some(layout));
+        assert!(choice.decide(upright).is_none() && choice.get().is_some());
+        // Turned: the classic layout, said once.
+        assert!(choice.decide(turned).is_some_and(|m| m.contains("Tall")));
+        assert!(choice.get().is_none());
+        // Turned back: its layout again, not the classic one for the rest of the session.
+        assert!(choice.decide(upright).is_none());
+        assert!(choice.get().is_some(), "the layout was dropped for good");
+        assert!(choice.decide(turned).is_none() && choice.get().is_none());
+        // The classic layout has nothing to decide.
+        let mut classic = LayoutChoice::new(None);
+        assert!(classic.decide(turned).is_none() && classic.get().is_none());
+    }
+
+    #[test]
+    fn a_trash_whose_database_was_damaged_knows_its_books_again() {
+        let settings = crate::settings::ImportSettings::default();
+        let trash = std::env::temp_dir().join(format!("titos-trash-{}", std::process::id())).join(TRASH_DIRNAME);
+        fs::remove_dir_all(&trash).ok();
+        fs::create_dir_all(&trash).unwrap();
+        fs::write(trash.join("a.epub"), "AAAA").unwrap();
+        fs::write(trash.join("b.epub"), "BBBBBB").unwrap();
+        fs::write(trash.join(crate::library::METADATA_FILENAME), "{ cut sho").unwrap();
+        let size = |trash: &Library| trash.list(&trash.home, None, false).0.iter().map(|info| info.file.size).sum::<u64>();
+        let mut opened = open_trash(trash.clone(), &settings).unwrap();
+        assert_eq!(size(&opened), 10, "the books in the trash aren't counted");
+        opened.flush();
+        // And for good: the next deletion finds a database, with the books in it.
+        let again = Library::new(&trash, LibraryMode::Database).unwrap();
+        assert!(!again.db_set_aside);
+        assert_eq!(size(&again), 10);
+        fs::remove_dir_all(trash.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn the_book_just_deleted_isnt_the_first_erased() {
+        let book = |name: &str, day: u32| Info {
+            file: crate::metadata::FileInfo { path: PathBuf::from(name), .. Default::default() },
+            added: chrono::NaiveDate::from_ymd_opt(2026, 1, day).unwrap().and_hms_opt(0, 0, 0).unwrap(),
+            .. Default::default()
+        };
+        let before = ["new.epub", "old.epub"].map(PathBuf::from).into_iter().collect();
+        let order: Vec<PathBuf> = erased_first(vec![book("new.epub", 20), book("deleted.epub", 1), book("old.epub", 10)], &before)
+            .into_iter().map(|info| info.file.path).collect();
+        assert_eq!(order, ["old.epub", "new.epub"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn one_import_at_a_time() {
+        let gate = ImportGate::new();
+        assert!(gate.enter(false));
+        // Asked for while it runs (an outdated result): not a second thread, noted.
+        assert!(!gate.enter(false));
+        assert!(!gate.enter(false));
+        assert!(gate.leave(), "the import asked for meanwhile is forgotten");
+        // Nothing asked for meanwhile: nothing to start.
+        assert!(gate.enter(false));
+        assert!(!gate.leave());
+        // The import thread came upon the library Home shows now.
+        assert!(gate.enter(false));
+        gate.ask_again();
+        assert!(gate.leave());
+    }
+
+    #[test]
+    fn two_libraries_on_one_folder_are_imported_once() {
+        use crate::settings::LibrarySettings;
+        let root = std::env::temp_dir().join(format!("titos-same-library-{}", std::process::id()));
+        fs::create_dir_all(root.join("books")).unwrap();
+        let library = |path: PathBuf| LibrarySettings { path, ..Default::default() };
+        let libraries = [library(root.join("books")), library(root.join("books")),
+                         library(root.join("other")), library(root.join("books").join("..").join("books")),
+                         library(root.join("other"))];
+        let others = other_libraries(&libraries, 0, &root.join("books"));
+        assert_eq!(others.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [root.join("other")],
+                   "the library Home shows is walked as another one");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn imports_that_ask_for_each_other_come_to_an_end() {
+        let gate = ImportGate::new();
+        let mut started = 0;
+        for _ in 0..50 {
+            assert!(gate.enter(false));
+            gate.ask_again();
+            if !gate.leave() {
+                break;
+            }
+            started += 1;
+        }
+        assert_eq!(started, IMPORT_CHAIN_MAX, "an import that asks for another never stops");
+        // A database to rebuild isn't dropped for the length of the chain.
+        for _ in 0..10 {
+            assert!(gate.enter(false));
+            assert!(!gate.enter(true));
+            assert!(gate.leave());
+        }
+        assert!(gate.enter(false));
+        assert!(!gate.leave());
+        // The chain is over, not the imports: the next request is served, and its follow-up.
+        assert!(gate.enter(false));
+        assert!(!gate.enter(false));
+        assert!(gate.leave());
+        assert!(gate.enter(false));
+        assert!(!gate.leave());
+    }
+
+    #[test]
+    fn a_rebuild_isnt_given_up_for_the_readers_own_edits() {
+        let retries = std::sync::atomic::AtomicU8::new(0);
+        // Stale results in a row: twice more, then no more.
+        let again: Vec<bool> = (0..4).map(|_| retry_import(ImportOutcome::Stale, false, &retries)).collect();
+        assert_eq!(again, [true, true, false, false]);
+        // A database to be rebuilt isn't left unsaved for that.
+        assert!((0..10).all(|_| retry_import(ImportOutcome::Stale, true, &retries)),
+                "the rebuild of a database that was set aside was given up");
+        // An import that was taken ends the row.
+        assert!(!retry_import(ImportOutcome::Stale, false, &retries));
+        assert!(!retry_import(ImportOutcome::Merged, false, &retries));
+        assert!(retry_import(ImportOutcome::Stale, false, &retries));
+    }
+
+    #[test]
+    fn an_index_that_isnt_saved_is_said_to_be() {
+        assert!(index_notice(true, true).is_some_and(|m| m.contains("won't be kept")));
+        assert!(index_notice(false, true).is_some_and(|m| !m.contains("won't be kept")));
+        assert!(index_notice(false, false).is_none());
+    }
+
+    #[test]
+    fn a_request_is_never_left_behind_at_the_gate() {
+        // An import asked for just as the running one ends is either that one's to pass on
+        // (`leave` says so) or free to start: never noted with no import running to take it.
+        let gate = Arc::new(ImportGate::new());
+        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watch = {
+            let (gate, over) = (gate.clone(), over.clone());
+            thread::spawn(move || {
+                let mut left_behind = 0;
+                while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                    if gate.left_behind() {
+                        left_behind += 1;
+                    }
+                }
+                left_behind
+            })
+        };
+        let threads: Vec<_> = (0..4).map(|_| {
+            let gate = gate.clone();
+            thread::spawn(move || {
+                for _ in 0..200_000 {
+                    if gate.enter(false) {
+                        gate.leave();
+                    }
+                }
+            })
+        }).collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(watch.join().unwrap(), 0, "a request was noted with no import running");
+        assert!(!gate.left_behind());
+    }
+
+    #[test]
+    fn a_library_home_loaded_meanwhile_isnt_saved_by_the_import_thread() {
+        let settings = crate::settings::ImportSettings { metadata_kinds: Default::default(), ..Default::default() };
+        let root = std::env::temp_dir().join(format!("titos-import-shelved-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        let (other, shown) = (root.join("other"), root.join("shown"));
+        for home in [&other, &shown] {
+            fs::create_dir_all(home).unwrap();
+            fs::write(home.join("a.epub"), "AAAA").unwrap();
+        }
+        let db = |home: &Path| home.join(crate::library::METADATA_FILENAME);
+        set_shown_library(&shown);
+        // The library Home shows is Home's.
+        assert!(!import_shelved(&shown, LibraryMode::Database, &settings, &mut |_| ()));
+        assert!(!db(&shown).exists());
+        // Home switches to the other one while its folders are walked: not saved from here.
+        assert!(!import_shelved(&other, LibraryMode::Database, &settings, &mut |_| set_shown_library(&other)));
+        assert!(!db(&other).exists(), "a library Home has loaded was saved by the import thread");
+        // Home came to it and left it meanwhile: it may have changed, not saved either.
+        set_shown_library(&shown);
+        assert!(!import_shelved(&other, LibraryMode::Database, &settings, &mut |_| {
+            set_shown_library(&other);
+            set_shown_library(&shown);
+        }));
+        assert!(!db(&other).exists(), "a library Home changed meanwhile was saved over");
+        // Left alone by Home: imported and saved.
+        assert!(import_shelved(&other, LibraryMode::Database, &settings, &mut |_| ()));
+        assert!(db(&other).exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn folders_count_their_books_however_deep() {
+        let files = ["a.epub", "sf/dune.epub", "sf/herbert/children.epub", "sf-old/x.epub",
+                     "poetry/kieu.epub"].map(Path::new);
+        let counts = folder_counts(files.iter().copied(), Path::new(""));
+        assert_eq!(counts.get(Path::new("sf")), Some(&2));
+        assert_eq!(counts.get(Path::new("sf-old")), Some(&1));
+        assert_eq!(counts.get(Path::new("poetry")), Some(&1));
+        assert_eq!(counts.len(), 3);
+        // Inside a folder: its own folders, not its books nor the other folders'.
+        let counts = folder_counts(files.iter().copied(), Path::new("sf"));
+        assert_eq!(counts.get(Path::new("sf/herbert")), Some(&1));
+        assert_eq!(counts.len(), 1);
+    }
+
+    #[test]
+    fn the_reading_card_takes_the_book_opened_last() {
+        use crate::metadata::ReaderInfo;
+        let book = |path: &str, opened: Option<(i64, bool)>| Info {
+            file: crate::metadata::FileInfo { path: PathBuf::from(path), .. Default::default() },
+            reader: opened.map(|(secs, finished)| ReaderInfo {
+                opened: chrono::DateTime::from_timestamp(secs, 0).unwrap().naive_utc(),
+                finished,
+                .. Default::default()
+            }),
+            .. Default::default()
+        };
+        let library = [book("new.epub", None), book("old.epub", Some((100, false))),
+                       book("last.epub", Some((300, false))), book("done.epub", Some((900, true)))];
+        let books: Vec<&Info> = library.iter().collect();
+        // A reference into the list: nothing is copied to find it.
+        let current = continue_reading(&books).unwrap();
+        assert!(std::ptr::eq(current, &library[2]));
+        assert!(continue_reading(&books[..1]).is_none());
+        assert_eq!(owned(&books).len(), 4);
+    }
+
+    #[test]
+    fn a_chapter_note_is_for_one_position() {
+        let dir = std::env::temp_dir().join(format!("titos-chapter-note-{}", std::process::id()));
+        let path = dir.join("previews").join("0123456789ABCDEF-chapter.json");
+        assert_eq!(ChapterNote::load(&path, 42), None);
+        let note = ChapterNote { offset: 42, title: "II. The Road".to_string(), excerpt: "It rained\u{2026}".to_string() };
+        note.save(&path);
+        assert_eq!(ChapterNote::load(&path, 42), Some(note));
+        // Read further since: the note is about another page.
+        assert_eq!(ChapterNote::load(&path, 43), None);
+        assert!(!path.with_extension("json.part").exists());
+        // A book with nothing to show is remembered too, and a damaged note is no note.
+        let empty = ChapterNote { offset: 7, title: String::new(), excerpt: String::new() };
+        empty.save(&path);
+        assert!(ChapterNote::load(&path, 7).is_some_and(|n| n.is_empty()));
+        fs::write(&path, b"{\"offset\": 7, \"ti").unwrap();
+        assert_eq!(ChapterNote::load(&path, 7), None);
+        assert_eq!(no_cover_marker(Path::new("/x/0123456789ABCDEF-cover.png")),
+                   Path::new("/x/0123456789ABCDEF-cover.none"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unattended_fetches_are_hours_apart() {
+        let now = 1_800_000_000;
+        // Never fetched (a reboot): due, whoever asks.
+        assert!(feeds_due(now, None, None, FEEDS_MAX_AGE));
+        assert!(feeds_due(now, None, None, FEEDS_UNATTENDED_MAX_AGE));
+        // Fetched 45 minutes ago: for the open Feed, not for a wake-up.
+        let fetched = Some(now - 45 * 60);
+        assert!(feeds_due(now, fetched, None, FEEDS_MAX_AGE));
+        assert!(!feeds_due(now, fetched, None, FEEDS_UNATTENDED_MAX_AGE));
+        assert!(feeds_due(now, Some(now - 5 * 3600), None, FEEDS_UNATTENDED_MAX_AGE));
+        // Nothing came a moment ago (offline): not again within the minute, then again.
+        assert!(!feeds_due(now, None, Some(now - 10), FEEDS_MAX_AGE));
+        assert!(feeds_due(now, None, Some(now - 61), FEEDS_UNATTENDED_MAX_AGE));
+        // A failure from a clock since set back doesn't hold the feeds for ever.
+        assert!(feeds_due(now, None, Some(now + 3600), FEEDS_MAX_AGE));
+    }
+
+    #[test]
+    fn the_last_fetch_is_remembered_with_its_articles_due() {
+        let now = 1_800_000_000;
+        assert_eq!(parse_feeds_fetch("1799999000", now), Some((1_799_999_000, false)));
+        assert_eq!(parse_feeds_fetch("1799999000 articles-due\n", now), Some((1_799_999_000, true)));
+        assert_eq!(parse_feeds_fetch("1800000500", now), None);
+        assert_eq!(parse_feeds_fetch("", now), None);
+        assert_eq!(parse_feeds_fetch("soon", now), None);
+    }
+
+    #[test]
+    fn where_home_was_is_read_once() {
+        let dir = std::env::temp_dir().join(format!("titos-home-resume-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        // No file (a cold start): nothing to restore.
+        assert_eq!(Resume::take_from(&path), None);
+        let resume = Resume { mode: Mode::Library, library_section: Section::History, tab: Tab::Reading, page: 3,
+                              directory: PathBuf::from("/mnt/us/documents/Novels"), feed_tab: FeedTab::Saved,
+                              feed_category: Some("Tech".to_string()), feed_page: 2,
+                              query: Some("'a Nguyễn".to_string()), ..Default::default() };
+        resume.save_to(&path);
+        assert_eq!(Resume::take_from(&path), Some(resume));
+        // For one start only.
+        assert!(!path.exists());
+        assert_eq!(Resume::take_from(&path), None);
+        // A file from a version with other fields, or cut short: Home as it always started.
+        fs::write(&path, r#"{"mode":"feeds","some-new-field":1}"#).unwrap();
+        assert_eq!(Resume::take_from(&path), Some(Resume { mode: Mode::Feeds, ..Default::default() }));
+        fs::write(&path, r#"{"mode":"libr"#).unwrap();
+        assert_eq!(Resume::take_from(&path), None);
+        assert!(!path.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
 }

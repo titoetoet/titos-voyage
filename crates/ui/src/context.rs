@@ -43,10 +43,9 @@ impl Context {
             return;
         }
         self.device_frontlight = true;
-        match KindleFrontlight::new(0.0, 0.0) {
-            // Not the start of Titos: the first level set by hand is applied whatever it is.
-            Ok(frontlight) => self.frontlight = Box::new(frontlight.started()),
-            Err(e) => eprintln!("Can't use the frontlight: {:#}.", e),
-        }
+        // Nothing asked of powerd here, on the UI thread: the levels Titos saved stand in
+        // until the panel's background read is back (`Frontlight::reader`).
+        let saved = self.frontlight.levels();
+        self.frontlight = Box::new(KindleFrontlight::lazy(saved.intensity, saved.warmth));
     }
 }

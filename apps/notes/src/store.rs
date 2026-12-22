@@ -2,15 +2,18 @@
 //! a few kilobytes each, and unlike `/mnt/us` it stays mounted in USB drive mode). Deleted notes go to `.trash/`,
 //! and `.pinned` lists the pinned file names.
 //! Labels are the `#words` of a note.
+//!
+//! A note that can't be saved there as Notes goes away (the partition is small and fills up)
+//! is written elsewhere, for the next start to offer it: [`Rescue`].
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use ui::anyhow::{Error, Context as ResultExt};
 use ui::chrono::Local;
 pub use ui::text::fold;
+use ui::titos_file::write_atomic;
 
 pub const TRASH_DIRNAME: &str = ".trash";
 const PINNED_FILENAME: &str = ".pinned";
@@ -143,6 +146,12 @@ fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// A Markdown or text file, not a hidden one.
+fn is_note_file(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
+    !file_name(path).starts_with('.') && ext.is_some_and(|e| EXTENSIONS.contains(&e.as_str())) && path.is_file()
+}
+
 pub struct Store {
     pub dir: PathBuf,
 }
@@ -173,18 +182,31 @@ impl Store {
             text.push_str(name);
             text.push('\n');
         }
-        fs::write(self.dir.join(PINNED_FILENAME), text).context("can't write the pinned notes")
+        write_atomic(&self.dir.join(PINNED_FILENAME), text.as_bytes()).context("can't write the pinned notes")
     }
 
     pub fn set_pinned(&self, path: &Path, pinned: bool) -> Result<(), Error> {
         let mut set = self.pinned();
         let name = file_name(path);
-        if pinned {
-            set.insert(name);
-        } else {
-            set.remove(&name);
-        }
-        self.write_pinned(&set)
+        let changed = if pinned { set.insert(name) } else { set.remove(&name) };
+        // Nothing to write: a note that isn't pinned goes to the trash on a full disk too.
+        if changed { self.write_pinned(&set) } else { Ok(()) }
+    }
+
+    /// The files of the trash, not read: to count them, or delete them all.
+    fn trash_files(&self) -> Vec<PathBuf> {
+        fs::read_dir(self.folder_dir(Folder::Trash)).into_iter().flatten().flatten()
+            .map(|e| e.path()).filter(|p| is_note_file(p)).collect()
+    }
+
+    /// How many notes are in the trash.
+    pub fn trash_count(&self) -> usize {
+        self.trash_files().len()
+    }
+
+    /// Deletes every note of the trash for good.
+    pub fn empty_trash(&self) -> Result<(), Error> {
+        self.trash_files().iter().try_for_each(|path| self.delete_forever(path))
     }
 
     /// The notes of `folder`, most recently modified first.
@@ -204,11 +226,7 @@ impl Store {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || !path.is_file() {
-                continue;
-            }
-            let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
-            if !ext.is_some_and(|e| EXTENSIONS.contains(&e.as_str())) {
+            if !is_note_file(&path) {
                 continue;
             }
             let text = match fs::read(&path) {
@@ -242,7 +260,7 @@ impl Store {
     /// bytes `load` replaces.
     pub fn load_for_edit(&self, path: &Path) -> Result<String, Error> {
         let bytes = fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
-        String::from_utf8(bytes).map_err(|_| Error::msg(format!("{} isn't UTF-8 text", path.display())))
+        String::from_utf8(bytes).map_err(|_| Error::msg(format!("{} isn't UTF-8 text, it can only be read here", file_name(path))))
     }
 
     /// Writes `text`. A new note (`path` is `None`) is named after its title.
@@ -250,16 +268,10 @@ impl Store {
     pub fn save(&self, path: Option<&Path>, text: &str) -> Result<PathBuf, Error> {
         let path = match path {
             Some(path) => path.to_path_buf(),
-            None => self.free_path(&self.dir, &slug(&title_of(text).unwrap_or_default()), "md"),
+            None => free_path(&self.dir, &slug(&title_of(text).unwrap_or_default()), "md"),
         };
-        // Write next to it, then rename: a crash never leaves half a note.
-        let tmp = path.with_file_name(format!(".{}.tmp", file_name(&path)));
-        {
-            let mut file = fs::File::create(&tmp).with_context(|| format!("can't create {}", tmp.display()))?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-        }
-        fs::rename(&tmp, &path).with_context(|| format!("can't rename {}", tmp.display()))?;
+        // In one piece: a crash never leaves half a note, nor a full disk a temporary file.
+        write_atomic(&path, text.as_bytes()).with_context(|| format!("can't write {}", path.display()))?;
         Ok(path)
     }
 
@@ -269,7 +281,7 @@ impl Store {
         fs::create_dir_all(&dir)?;
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = path.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "md".to_string());
-        let target = self.free_path(&dir, &stem, &ext);
+        let target = free_path(&dir, &stem, &ext);
         if path.parent() == Some(self.dir.as_path()) {
             self.set_pinned(path, false)?;
         }
@@ -281,15 +293,95 @@ impl Store {
     pub fn delete_forever(&self, path: &Path) -> Result<(), Error> {
         fs::remove_file(path).with_context(|| format!("can't delete {}", path.display()))
     }
+}
 
-    fn free_path(&self, dir: &Path, stem: &str, ext: &str) -> PathBuf {
-        let mut path = dir.join(format!("{}.{}", stem, ext));
-        let mut n = 2;
-        while path.exists() {
-            path = dir.join(format!("{}-{}.{}", stem, n, ext));
-            n += 1;
+fn free_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let mut path = dir.join(format!("{}.{}", stem, ext));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{}-{}.{}", stem, n, ext));
+        n += 1;
+    }
+    path
+}
+
+/// The text of a note that couldn't be saved: a Markdown file (readable from a PC), with the
+/// path of the note it's from in `.<name>.origin` beside it (none: a note never saved).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rescue {
+    pub path: PathBuf,
+    pub origin: Option<PathBuf>,
+}
+
+impl Rescue {
+    fn origin_file(path: &Path) -> PathBuf {
+        path.with_file_name(format!(".{}.origin", file_name(path)))
+    }
+
+    /// Writes `text`, of the note at `origin`, in the first of `dirs` that takes it. Always a
+    /// new file: an earlier rescue is only removed once this one is there.
+    pub fn write(dirs: &[PathBuf], origin: Option<&Path>, text: &str) -> Result<Rescue, Error> {
+        let stem = match origin {
+            Some(o) => o.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            None => slug(&title_of(text).unwrap_or_default()),
+        };
+        let mut last = Error::msg("nowhere to write it");
+        for dir in dirs {
+            let written = (|| {
+                // Not its parents: `/mnt/us` missing is not a folder to make.
+                if !dir.is_dir() {
+                    fs::create_dir(dir)?;
+                }
+                let path = free_path(dir, &stem, "md");
+                let side = Rescue::origin_file(&path);
+                if let Some(o) = origin {
+                    use std::os::unix::ffi::OsStrExt;
+                    write_atomic(&side, o.as_os_str().as_bytes())?;
+                } else {
+                    fs::remove_file(&side).ok();
+                }
+                write_atomic(&path, text.as_bytes()).inspect_err(|_| { fs::remove_file(&side).ok(); })?;
+                Ok::<_, std::io::Error>(path)
+            })();
+            match written {
+                Ok(path) => return Ok(Rescue { path, origin: origin.map(Path::to_path_buf) }),
+                Err(e) => last = Error::new(e).context(format!("can't write in {}", dir.display())),
+            }
         }
-        path
+        Err(last)
+    }
+
+    /// The rescued notes in `dirs`, the oldest last.
+    pub fn list(dirs: &[PathBuf]) -> Vec<Rescue> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut found: Vec<(SystemTime, Rescue)> = Vec::new();
+        for entry in dirs.iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten() {
+            let path = entry.path();
+            let name = file_name(&path);
+            if name.starts_with('.') || !name.ends_with(".md") || !path.is_file() {
+                continue;
+            }
+            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+            let origin = fs::read(Rescue::origin_file(&path)).ok().filter(|b| !b.is_empty())
+                .map(|b| PathBuf::from(std::ffi::OsString::from_vec(b)));
+            found.push((modified, Rescue { path, origin }));
+        }
+        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.path.cmp(&a.1.path)));
+        found.into_iter().map(|f| f.1).collect()
+    }
+
+    /// Where the rescued text goes back: its note, unless that was changed since (then a new
+    /// note, not over the changes) or is gone.
+    pub fn target(&self) -> Option<PathBuf> {
+        let origin = self.origin.as_ref()?;
+        let time = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+        (time(origin)? <= time(&self.path)?).then(|| origin.clone())
+    }
+
+    /// The text is saved: the copy goes.
+    pub fn remove(&self) {
+        fs::remove_file(&self.path).map_err(|e| eprintln!("Can't remove {}: {}.", self.path.display(), e)).ok();
+        fs::remove_file(Rescue::origin_file(&self.path)).ok();
     }
 }
 
@@ -354,6 +446,68 @@ mod tests {
         assert!(dir.join(TRASH_DIRNAME).join("di-cho.md").exists());
         store.delete_forever(&trashed).unwrap();
         assert!(store.list(Folder::Trash).is_empty());
+        store.move_to(&b, Folder::Trash).unwrap();
+        let c = store.save(None, "# Ba").unwrap();
+        fs::write(dir.join(TRASH_DIRNAME).join("photo.png"), b"").unwrap();
+        assert_eq!(store.trash_count(), 1);
+        store.empty_trash().unwrap();
+        assert_eq!(store.trash_count(), 0);
+        assert!(c.exists() && dir.join(TRASH_DIRNAME).join("photo.png").exists(), "only the trash's notes");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_note_and_nothing_else() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("titos-notes-full-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = Store::new(&dir).unwrap();
+        let path = store.save(None, "# One\nbefore").unwrap();
+        // The rename fails (a folder is in the way): the temporary file goes.
+        fs::create_dir_all(dir.join("taken.md/x")).unwrap();
+        assert!(store.save(Some(&dir.join("taken.md")), "text").is_err());
+        let names = |dir: &Path| {
+            let mut v: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(&dir), ["one.md", "taken.md"]);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(store.save(Some(&path), "# One\nafter").is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# One\nbefore");
+        assert_eq!(names(&dir), ["one.md", "taken.md"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rescues() {
+        let dir = std::env::temp_dir().join(format!("titos-notes-rescue-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // The first place isn't there (no `/mnt/us`): the second one.
+        let dirs = [dir.join("missing/rescue"), dir.join("rescue")];
+        assert!(Rescue::write(&dirs[..1], None, "x").is_err());
+        let note = dir.join("one.md");
+        fs::write(&note, "# One").unwrap();
+        let a = Rescue::write(&dirs, Some(&note), "# One\nmore").unwrap();
+        let b = Rescue::write(&dirs, Some(&note), "# One\neven more").unwrap();
+        let new = Rescue::write(&dirs, None, "# Việc mới").unwrap();
+        assert_eq!(a.path, dirs[1].join("one.md"));
+        assert_ne!(a.path, b.path);
+        let found = Rescue::list(&dirs);
+        assert_eq!(found.len(), 3);
+        assert!(found.contains(&a) && found.contains(&b) && found.contains(&new));
+        assert_eq!(a.target(), Some(note.clone()));
+        assert_eq!(new.target(), None);
+        // Changed since: not written over.
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        fs::File::options().write(true).open(&note).unwrap().set_modified(later).unwrap();
+        assert_eq!(a.target(), None);
+        for r in [&a, &b, &new] {
+            r.remove();
+        }
+        assert_eq!(fs::read_dir(&dirs[1]).unwrap().count(), 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

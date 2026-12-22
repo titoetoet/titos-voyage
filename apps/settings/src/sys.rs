@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{mpsc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -61,6 +61,8 @@ struct Fake {
     screensaver: u32,
     usb_ssh: bool,
     autostart: bool,
+    // powerd and wifid say no to every change.
+    refuses: bool,
     bt: bool,
     // Address, name.
     bt_paired: Vec<(String, String)>,
@@ -80,7 +82,13 @@ static FAKE_DEVICE: LazyLock<Mutex<Fake>> = LazyLock::new(|| Mutex::new(Fake {
     screensaver: 600,
     usb_ssh: true,
     autostart: false,
+    refuses: false,
 }));
+
+/// The emulator's powerd and wifid refuse changes (tests).
+pub fn set_fake_refuses(refuses: bool) {
+    fake_device().refuses = refuses;
+}
 
 fn fake_device() -> std::sync::MutexGuard<'static, Fake> {
     FAKE_DEVICE.lock().unwrap_or_else(|e| e.into_inner())
@@ -88,20 +96,75 @@ fn fake_device() -> std::sync::MutexGuard<'static, Fake> {
 
 // ---------------------------------------------------------------- lipc
 
+/// What a question to a service (lipc, `wpa_cli`, `pidof`) gets before it is given up on: a
+/// hung `wifid` or `btfd` must not freeze Settings.
+const ANSWER: Duration = Duration::from_secs(5);
+
+/// What btfd and wifid get to carry out what takes them seconds (pairing, the radio, saving a
+/// network): given up on sooner, only the lipc client dies, and a change that goes through
+/// is reported as failed.
+const SLOW_ANSWER: Duration = Duration::from_secs(30);
+
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
-    output(Command::new(cmd).args(args))
+    run_within(ANSWER, cmd, args)
+}
+
+/// `run` for what may take longer than an answer (`du`, `sync`, a service starting).
+fn run_within(limit: Duration, cmd: &str, args: &[&str]) -> Option<String> {
+    output(Command::new(cmd).args(args), None, limit)
+}
+
+/// Titos' scripts that change the system (the root file system, the USB gadget): never cut
+/// off half way.
+fn run_script(args: &[&str]) -> bool {
+    script_status(args) == Some(0)
+}
+
+/// `run_script`, for a script whose exit status says why. `None`: not started, or killed.
+fn script_status(args: &[&str]) -> Option<i32> {
+    Command::new("sh").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .status().ok()?.code()
 }
 
 /// `run` without `$TZ`: the zone is the one in `/etc/localtime` (`/var/local/system/tz`),
 /// which `set_time_zone` changes; a `TZ` inherited from whoever started Settings would
 /// be stale or wrong.
 fn run_local_time(cmd: &str, args: &[&str]) -> Option<String> {
-    output(Command::new(cmd).args(args).env_remove("TZ"))
+    output(Command::new(cmd).args(args).env_remove("TZ"), None, ANSWER)
 }
 
-fn output(cmd: &mut Command) -> Option<String> {
-    let output = cmd.stderr(Stdio::null()).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+/// The command's output, when it succeeds within `limit`; killed otherwise.
+fn output(cmd: &mut Command, input: Option<&str>, limit: Duration) -> Option<String> {
+    let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+    let mut child = cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let deadline = Instant::now() + limit;
+    let written = match (input, child.stdin.take()) {
+        (Some(input), Some(mut pipe)) => pipe.write_all(input.as_bytes()).is_ok(),
+        _ => true,
+    };
+    // Read as it comes: a full pipe would stop the command.
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut data = Vec::new();
+        if stdout.read_to_end(&mut data).is_ok() {
+            tx.send(data).ok();
+        }
+    });
+    let data = rx.recv_timeout(limit).ok().filter(|_| written);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if data.is_some() && Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            _ => break None,
+        }
+    };
+    let Some(status) = status else {
+        child.kill().ok();
+        child.wait().ok();
+        return None;
+    };
+    data.filter(|_| status.success()).map(|d| String::from_utf8_lossy(&d).into_owned())
 }
 
 fn get_str(publisher: &str, prop: &str) -> Option<String> {
@@ -127,14 +190,20 @@ fn set_str(publisher: &str, prop: &str, value: &str) -> bool {
     run("lipc-set-prop", &["-s", "--", publisher, prop, value]).is_some()
 }
 
+/// `set_str` for a change that takes its time.
+fn set_str_slowly(publisher: &str, prop: &str, value: &str) -> bool {
+    run_within(SLOW_ANSWER, "lipc-set-prop", &["-s", "--", publisher, prop, value]).is_some()
+}
+
 /// A hash array property (`lipc-hash-prop`), sending `input` (`{ key = "value" … }`).
 fn hash_prop(publisher: &str, prop: &str, input: &str) -> Option<Vec<BTreeMap<String, String>>> {
-    let mut child = Command::new("lipc-hash-prop").args([publisher, prop])
-                            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-                            .spawn().ok()?;
-    child.stdin.take()?.write_all(input.as_bytes()).ok()?;
-    let output = child.wait_with_output().ok()?;
-    output.status.success().then(|| parse_hashes(&String::from_utf8_lossy(&output.stdout)))
+    hash_prop_within(ANSWER, publisher, prop, input)
+}
+
+fn hash_prop_within(limit: Duration, publisher: &str, prop: &str, input: &str) -> Option<Vec<BTreeMap<String, String>>> {
+    let mut cmd = Command::new("lipc-hash-prop");
+    cmd.args([publisher, prop]);
+    output(&mut cmd, Some(input), limit).map(|text| parse_hashes(&text))
 }
 
 /// `lipc-hash-prop`'s output: `Hash Index: 0`, then `\tkey = "value"` or `\tkey = (42)`.
@@ -159,7 +228,7 @@ pub fn parse_hashes(text: &str) -> Vec<BTreeMap<String, String>> {
 
 // ---------------------------------------------------------------- Frontlight
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Light {
     pub intensity: u32,
     pub warmth: u32,
@@ -196,12 +265,16 @@ pub fn set_warmth(level: u32) {
     }
 }
 
-pub fn set_auto_brightness(on: bool) {
+/// False when powerd refused.
+pub fn set_auto_brightness(on: bool) -> bool {
     if fake() {
-        fake_device().auto = on;
-        return;
+        let mut f = fake_device();
+        if !f.refuses {
+            f.auto = on;
+        }
+        return !f.refuses;
     }
-    set_int(POWERD, "flAuto", on as i64);
+    set_int(POWERD, "flAuto", on as i64)
 }
 
 // ---------------------------------------------------------------- Power
@@ -214,12 +287,16 @@ pub fn screensaver_timeout() -> u32 {
     get_int(POWERD, "screenSaverTimeout").map_or(600, |v| v.max(0) as u32)
 }
 
-pub fn set_screensaver_timeout(seconds: u32) {
+/// False when powerd refused.
+pub fn set_screensaver_timeout(seconds: u32) -> bool {
     if fake() {
-        fake_device().screensaver = seconds;
-        return;
+        let mut f = fake_device();
+        if !f.refuses {
+            f.screensaver = seconds;
+        }
+        return !f.refuses;
     }
-    set_int(POWERD, "screenSaverTimeout", seconds as i64);
+    set_int(POWERD, "screenSaverTimeout", seconds as i64)
 }
 
 /// Like a press of the power button: powerd shows its screen saver and suspends.
@@ -303,11 +380,11 @@ pub fn reboot() {
     if fake() {
         return;
     }
-    run("sync", &[]);
+    run_within(Duration::from_secs(60), "sync", &[]);
     run("reboot", &[]);
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Battery {
     pub level: Option<u32>,
     pub status: String,
@@ -360,7 +437,7 @@ pub fn battery() -> Battery {
 
 // ---------------------------------------------------------------- Wi-Fi
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct WifiStatus {
     pub enabled: bool,
     /// wifid's `cmState`: CONNECTED, CONNECTING, READY (on, not connected), NA (off)…
@@ -410,14 +487,17 @@ pub fn wifi_status() -> WifiStatus {
     WifiStatus { enabled, state, essid, signal }
 }
 
-pub fn set_wifi(on: bool) {
+/// False when wifid refused.
+pub fn set_wifi(on: bool) -> bool {
     if fake() {
         let mut f = fake_device();
-        f.wifi = on;
-        f.connected = on.then(|| "TitosX_5G".to_string());
-        return;
+        if !f.refuses {
+            f.wifi = on;
+            f.connected = on.then(|| "TitosX_5G".to_string());
+        }
+        return !f.refuses;
     }
-    set_int(WIFID, "enable", on as i64);
+    set_int(WIFID, "enable", on as i64)
 }
 
 /// Asks wifid for a new scan (its results come a few seconds later).
@@ -502,7 +582,7 @@ pub fn add_network(essid: &str, password: Option<&str>) -> Result<(), String> {
         Some(psk) => format!("{{ essid = \"{}\", secured = \"yes\", psk = \"{}\", store_nw_user_pref = (1) }}", essid, psk),
         None => format!("{{ essid = \"{}\", secured = \"no\", store_nw_user_pref = (1) }}", essid),
     };
-    hash_prop(WIFID, "createProfile", &input).ok_or_else(|| "wifid refused the network.".to_string())?;
+    hash_prop_within(SLOW_ANSWER, WIFID, "createProfile", &input).ok_or_else(|| "wifid refused the network.".to_string())?;
     connect(essid).then_some(()).ok_or_else(|| "Can't connect.".to_string())
 }
 
@@ -577,7 +657,7 @@ pub struct BtDevice {
     pub connected: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BtStatus {
     pub available: bool,
     pub on: bool,
@@ -633,12 +713,12 @@ pub fn bt_set(on: bool) -> Result<Option<String>, String> {
     }
     if !on {
         if btfd_running() {
-            set_str(BTFD, "BTenable", "0:1");
-            run("stop", &["btfd"]);
+            set_str_slowly(BTFD, "BTenable", "0:1");
+            run_within(Duration::from_secs(30), "stop", &["btfd"]);
         }
         return Ok(None);
     }
-    if !btfd_running() && run("start", &["btfd"]).is_none() {
+    if !btfd_running() && run_within(Duration::from_secs(30), "start", &["btfd"]).is_none() {
         return Err("Can't start Bluetooth (btfd).".to_string());
     }
     // btfd answers on lipc a moment after it started.
@@ -649,7 +729,7 @@ pub fn bt_set(on: bool) -> Result<Option<String>, String> {
         }
         thread::sleep(Duration::from_millis(500));
     }
-    if !set_str(BTFD, "BTenable", "1:1") {
+    if !set_str_slowly(BTFD, "BTenable", "1:1") {
         return Err("Can't turn the Bluetooth radio on.".to_string());
     }
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -752,7 +832,7 @@ pub fn bt_connect(address: &str) -> Result<String, String> {
         f.bt_connected = Some(address.to_string());
         return f.bt_paired.iter().find(|p| p.0 == address).map(|p| p.1.clone()).ok_or_else(|| "Not paired.".to_string());
     }
-    if !set_str(BTFD, "Connect", address) {
+    if !set_str_slowly(BTFD, "Connect", address) {
         return Err("Bluetooth refused to connect.".to_string());
     }
     bt_wait_audio(20).ok_or_else(|| "The device didn't connect: is it on and nearby?".to_string())
@@ -769,7 +849,7 @@ pub fn bt_pair(address: &str, name: &str) -> Result<String, String> {
         f.bt_connected = Some(address.to_string());
         return Ok(name.to_string());
     }
-    if !set_str(BTFD, "Bond", address) {
+    if !set_str_slowly(BTFD, "Bond", address) {
         return Err(format!("Couldn't pair with {}.", name));
     }
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -811,7 +891,7 @@ pub fn bt_forget(address: &str) -> bool {
         set_str(BTFD, "Disconnect", address);
         thread::sleep(Duration::from_secs(1));
     }
-    set_str(BTFD, "Unbond", address)
+    set_str_slowly(BTFD, "Unbond", address)
 }
 
 // ---------------------------------------------------------------- Storage
@@ -826,7 +906,7 @@ pub struct Usage {
 /// Bytes on the file system holding `path`.
 pub fn usage(path: &str) -> Option<Usage> {
     // -P: one line per file system (no wrapping after a long device name), fixed columns.
-    parse_df(&run("df", &["-kP", path])?)
+    parse_df(&run_within(Duration::from_secs(30), "df", &["-kP", path])?)
 }
 
 /// `df -kP`'s output: a header, then device, 1024-blocks, used, available, capacity, mount.
@@ -842,7 +922,8 @@ pub fn du(path: &str) -> u64 {
     if !Path::new(path).exists() {
         return 0;
     }
-    run("du", &["-sk", path]).and_then(|s| s.split_whitespace().next()?.parse::<u64>().ok()).map_or(0, |k| k * 1024)
+    // A large library takes a while on the Kindle's flash.
+    run_within(Duration::from_secs(120), "du", &["-sk", path]).and_then(|s| s.split_whitespace().next()?.parse::<u64>().ok()).map_or(0, |k| k * 1024)
 }
 
 /// Empties the folder `path`. In the emulator, nothing: the paths are the Kindle's.
@@ -898,18 +979,21 @@ pub fn set_usb_ssh(on: bool) -> Result<(), String> {
     if !std::path::Path::new(USB_SSH).exists() {
         return Err("Titos' usb-ssh.sh is missing: deploy Titos.".to_string());
     }
-    run("sh", &[USB_SSH, if on { "on" } else { "drive" }]).map(|_| ())
+    run_script(&[USB_SSH, if on { "on" } else { "drive" }]).then_some(())
         .ok_or_else(|| "Couldn't switch the USB mode.".to_string())
 }
 
 /// Titos' script that makes it open when the Kindle starts, or not (/mnt/us/emergency.sh's block,
 /// the Paperwhite's upstart job).
 const AUTOSTART: &str = "/var/local/titos/scripts/autostart.sh";
+/// autostart.sh's exit status 3 (`POWER_MIN` there).
+const AUTOSTART_POWER: &str = "Plug the Kindle into its charger (or charge it to 30%), then try again.";
 /// Left by older installers, whose first start of Settings asked about opening at startup:
 /// Settings turns it on.
 const WELCOME: &str = "/var/local/titos/.welcome";
 
-/// Titos opens by itself when the Kindle starts (always on: the installer turns it on).
+/// Titos opens by itself when the Kindle starts (the installer turns it on, except on the
+/// Paperwhite 12, where that writes the root file system: asked for there).
 pub fn autostart() -> bool {
     if fake() {
         return fake_device().autostart;
@@ -917,16 +1001,25 @@ pub fn autostart() -> bool {
     run("sh", &[AUTOSTART, "status"]).is_some()
 }
 
+/// Slow the first time on the Paperwhite 12 (the root file system is written): on a thread.
 pub fn set_autostart(on: bool) -> Result<(), String> {
     if fake() {
-        fake_device().autostart = on;
+        let mut f = fake_device();
+        if f.refuses {
+            return Err(AUTOSTART_POWER.to_string());
+        }
+        f.autostart = on;
         return Ok(());
     }
     if !std::path::Path::new(AUTOSTART).exists() {
         return Err("Titos' autostart.sh is missing: update Titos.".to_string());
     }
-    run("sh", &[AUTOSTART, if on { "on" } else { "off" }]).map(|_| ())
-        .ok_or_else(|| "Couldn't change how Titos starts (Logs: the installer's).".to_string())
+    match script_status(&[AUTOSTART, if on { "on" } else { "off" }]) {
+        Some(0) => Ok(()),
+        // Nothing was written: neither on the charger nor charged enough.
+        Some(3) => Err(AUTOSTART_POWER.to_string()),
+        _ => Err("Couldn't change how Titos starts (details: Titos' info.log).".to_string()),
+    }
 }
 
 /// Left by autostart.sh when `mntroot ro` failed after it wrote the Paperwhite's upstart job.
@@ -1246,6 +1339,21 @@ mod tests {
         let u = parse_df("Filesystem 1024-blocks Used Available Capacity Mounted on\n42 10 4 6 40% /x\n").unwrap();
         assert_eq!((u.total, u.used, u.free), (10 * 1024, 4 * 1024, 6 * 1024));
         assert!(parse_df("Filesystem\n").is_none());
+    }
+
+    #[test]
+    fn commands_have_a_deadline() {
+        let start = Instant::now();
+        assert_eq!(output(Command::new("sleep").arg("20"), None, Duration::from_millis(200)), None);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // Stdout closed, still running.
+        assert_eq!(output(Command::new("sh").args(["-c", "exec >&-; sleep 20"]), None, Duration::from_millis(200)), None);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // More than a pipe holds, and input.
+        let big = output(Command::new("head").args(["-c", "300000", "/dev/zero"]), None, ANSWER).unwrap();
+        assert_eq!(big.len(), 300_000);
+        assert_eq!(output(&mut Command::new("cat"), Some("{}"), ANSWER).as_deref(), Some("{}"));
+        assert_eq!(output(&mut Command::new("false"), None, ANSWER), None);
     }
 
     #[test]

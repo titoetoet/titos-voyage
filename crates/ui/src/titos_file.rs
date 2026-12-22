@@ -22,7 +22,7 @@
 //!   2); `[reading.button-hold]` `top`, `bottom`;
 //!   `[reading.line-breaking]` `hyphen-penalty`, `stretch-tolerance`;
 //!   `[reading.full-refresh]` `every`, `every-dark`, `[reading.full-refresh.kinds.<kind>]`;
-//!   `[reading.touch]` `edge-width`, `corner-width`, `bottom-right-gesture`, `tap-zones`
+//!   `[reading.touch]` `edge-width`, `corner-width`, `tap-zones`
 //! - `[light]` `on`, `intensity`, `warmth`; `[light.warmth-schedule]`; `[[light.presets]]`
 //!   `time`, `light-sensor`, `intensity`, `warmth`
 //! - `[night]` `dark`, `wifi-off`, `start`, `morning`
@@ -214,8 +214,10 @@ pub const DEAD_KEYS: &[&str] = &[
     "dictionary", "sketch", "calculator",
     // Plato's home: the address and navigation bars, gone with its home screen.
     "home.address-bar", "home.navigation-bar", "home.max-levels",
-    // Tap actions nothing reads (the reader's taps are fixed), PDF/comic-only options.
+    // Tap actions nothing reads (the reader's taps are fixed), the bent swipe into the
+    // bottom right corner (the reader answers no bent swipe), PDF/comic-only options.
     "reader.south-east-corner", "reader.south-strip", "reader.west-strip", "reader.east-strip",
+    "reader.bottom-right-gesture",
     "reader.continuous-fit-to-width", "reader.dithered-kinds",
     // Kobo's USB share.
     "import.unshare-trigger",
@@ -239,7 +241,6 @@ const MOVES: &[(&str, &str)] = &[
     ("reader.refresh-rate.inverted", "reading.full-refresh.every-dark"),
     ("reader.strip-width", "reading.touch.edge-width"),
     ("reader.corner-width", "reading.touch.corner-width"),
-    ("reader.bottom-right-gesture", "reading.touch.bottom-right-gesture"),
     ("frontlight", "light.on"),
     ("frontlight-levels", "light"),
     ("warmth-schedule", "light.warmth-schedule"),
@@ -550,7 +551,8 @@ font-size = 11.0
         assert_eq!(s("reading.button-scheme"), "inverted");
         assert_eq!(s("reading.web-links-file"), "/mnt/us/urls.txt");
         assert_eq!(s("reading.finished"), "notify");
-        assert_eq!(s("reading.touch.bottom-right-gesture"), "toggle-inverted");
+        assert!(get(&new, "reading.touch.bottom-right-gesture").is_none() &&
+                get(&new, "reading.bottom-right-gesture").is_none());
         assert_eq!(f("reading.touch.edge-width"), 0.5);
         assert_eq!(f("reading.touch.corner-width"), 0.3);
         assert_eq!(s("reading.font-folder"), "/mnt/us/fonts");

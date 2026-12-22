@@ -107,7 +107,7 @@ pub fn main() -> Result<(), Error> {
     let mut context = app::build_context(fb, battery).context("can't build context")?;
     context.kindle = true;
     println!("[{:7.1} ms] context (fonts)", ms(start));
-    let library = Library::load(&data)?;
+    let library = Library::load(&data);
     println!("[{:7.1} ms] library: {} books", ms(start), library.data.books.len());
 
     // The power button is left to `powerd`.
@@ -167,6 +167,8 @@ pub fn main() -> Result<(), Error> {
     let mut wake_check: Option<Instant> = None;
     // The way the device was last turned while asleep: the screen follows on wake-up.
     let mut turned: Option<i8> = None;
+    // The messages that came while asleep: they'd be gone before anyone could read them.
+    let mut unread: Vec<String> = Vec::new();
     let mut background = false;
     println!("Audiobooks is running, library in {}.", data.display());
 
@@ -247,6 +249,9 @@ pub fn main() -> Result<(), Error> {
                     tx.send(Event::Device(DeviceEvent::RotateScreen(n))).ok();
                 }
                 rq.add(RenderData::new(app.id(), *app.rect(), UpdateMode::Full));
+                for msg in unread.drain(..) {
+                    tx.send(Event::Notify(msg)).ok();
+                }
             },
             // `/mnt/us` is about to go to the PC: save and quit.
             Event::Device(DeviceEvent::UserstoreUnavailable) => {
@@ -279,6 +284,11 @@ pub fn main() -> Result<(), Error> {
                 }
             },
             Event::Gesture(_) if asleep => (),
+            Event::Notify(msg) if asleep => {
+                if unread.len() < 4 && !unread.contains(&msg) {
+                    unread.push(msg);
+                }
+            },
             _ => match dispatch(&mut app, &evt, &tx, &mut bus, &mut rq, &mut context) {
                 Flow::Quit => break,
                 Flow::Background => {

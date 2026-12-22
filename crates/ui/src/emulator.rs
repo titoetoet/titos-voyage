@@ -4,7 +4,8 @@
 //! Scripts are `;`-separated commands, run on a thread, each one once the screen has
 //! settled (the main loop calls `set_idle(true)` when no event is pending):
 //!   wait 1.5 · tap X Y · dtap X Y (two taps, 80 ms apart) · hold X Y · swipe X1 Y1 X2 Y2 · drag X1 Y1 X2 Y2 (raw finger
-//!   events) · down|move|up X Y (one raw finger event) · button forward|backward ·
+//!   events) · down|move|up X Y (one raw finger event) · shape arrow-east|corner-nw|multicorner-ne|cross|diamond…
+//!   (a swipe with a sharp bend, or two at once, as the gesture recognizer names them) · button forward|backward ·
 //!   type TEXT · key return|backspace|left|right · back · rotate N (0 to 3, canonical: 0 upright
 //!   portrait, whatever the model's framebuffer says for it) · notify TEXT · sleep · wake (the
 //!   sleep screen, as `powerd` would) · shot FILE.png · quit
@@ -21,7 +22,7 @@ use sdl2::render::WindowCanvas;
 use crate::color::Color;
 use crate::device::CURRENT_DEVICE;
 use crate::framebuffer::{Framebuffer, Pixmap, UpdateMode};
-use crate::geom::{Dir, LinearDir, Point, Rectangle};
+use crate::geom::{DiagDir, Dir, LinearDir, Point, Rectangle};
 use crate::gesture::GestureEvent;
 use crate::input::{ButtonCode, ButtonStatus, DeviceEvent, FingerStatus};
 use crate::view::{Event, KeyKind, KeyboardEvent, TextKind};
@@ -274,6 +275,26 @@ pub fn run_script<E: ScriptEvent>(script: &str, tx: &Sender<E>, script_tx: &Send
             "down" | "move" | "up" => {
                 let status = match name { "down" => FingerStatus::Down, "move" => FingerStatus::Motion, _ => FingerStatus::Up };
                 tx.send(E::from(DeviceEvent::Finger { id: 0, time: 0.0, status, position: pt!(num(0), num(1)) })).ok();
+            },
+            // The recognizer's bent swipes: nothing in Titos' reader answers them, the picture
+            // viewer does.
+            "shape" => {
+                let (start, end) = (pt!(400, 700), pt!(800, 900));
+                let (kind, to) = rest.trim().split_once('-').unwrap_or((rest.trim(), ""));
+                let dir = match to { "west" => Dir::West, "east" => Dir::East, "north" => Dir::North, _ => Dir::South };
+                let diag = match to {
+                    "nw" => DiagDir::NorthWest, "ne" => DiagDir::NorthEast,
+                    "sw" => DiagDir::SouthWest, _ => DiagDir::SouthEast,
+                };
+                let ge = match kind {
+                    "arrow" => GestureEvent::Arrow { dir, start, end },
+                    "corner" => GestureEvent::Corner { dir: diag, start, end },
+                    "multicorner" => GestureEvent::MultiCorner { dir: diag, starts: [start, start], ends: [end, end] },
+                    "cross" => GestureEvent::Cross(pt!(600, 800)),
+                    "diamond" => GestureEvent::Diamond(pt!(600, 800)),
+                    other => { eprintln!("Unknown shape: {}.", other); continue; },
+                };
+                tx.send(E::from(ge)).ok();
             },
             "button" => {
                 let code = if rest.trim() == "backward" { ButtonCode::Backward } else { ButtonCode::Forward };

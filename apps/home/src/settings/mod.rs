@@ -6,6 +6,8 @@ use std::ops::Index;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use fxhash::FxHashSet;
 use serde::{Serialize, Deserialize};
 use anyhow::{Context as _, Error};
@@ -44,24 +46,131 @@ pub fn settings_path() -> PathBuf {
     ui::titos_file::path_or(Path::new(SETTINGS_PATH))
 }
 
+/// Set when the settings file couldn't be read, nor a copy of it kept: nothing is saved over it
+/// (as the Settings app, which never writes over a file it couldn't parse).
+static KEEP_FILE: AtomicBool = AtomicBool::new(false);
+/// What `load_settings` has to tell the reader, until asked (`take_load_notice`).
+static LOAD_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
 /// Titos' settings: an old `Settings.toml` next to the file is migrated first; no file, the
 /// defaults.
+///
+/// A file that can't be parsed never keeps Titos from starting (it used to: a crash at every
+/// start, the rescue screen's Retry too). A copy of it is kept next to it
+/// (`titos.toml.bad-<seconds>`), its groups that can still be read are (`salvage`), the others
+/// take their defaults, and the result is written in its place, so that Titos and the Settings
+/// app read the same thing; `take_load_notice` has a line about it for the screen.
 pub fn load_settings() -> Result<Settings, Error> {
     let path = settings_path();
     if let Err(e) = ui::titos_file::migrate(&path) {
         eprintln!("{}.", e);
     }
-    if path.exists() {
-        crate::helpers::load_toml::<Settings, _>(&path).context("can't load settings")
-    } else {
-        Ok(Settings::default())
+    let loaded = load_settings_from(&path);
+    if loaded.keep_file {
+        KEEP_FILE.store(true, Ordering::Relaxed);
+    }
+    if loaded.notice.is_some() {
+        *LOAD_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = loaded.notice;
+    }
+    Ok(loaded.settings)
+}
+
+/// A line for the screen when the settings file was damaged at the last `load_settings`; once.
+pub fn take_load_notice() -> Option<String> {
+    LOAD_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+struct Loaded {
+    settings: Settings,
+    notice: Option<String>,
+    /// The file is there but couldn't be read or copied: not to be written over.
+    keep_file: bool,
+}
+
+fn load_settings_from(path: &Path) -> Loaded {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Loaded { settings: Settings::default(), notice: None, keep_file: false };
+        },
+        // There, but not readable now (I/O error, not UTF-8): left alone.
+        Err(e) => {
+            eprintln!("Can't read {}: {:#}. Starting with the default settings, which won't be saved.", path.display(), e);
+            return Loaded {
+                settings: Settings::default(),
+                notice: Some(format!("Can't read {}: default settings for now, changes won't be kept.", name)),
+                keep_file: true,
+            };
+        },
+    };
+    let error = match toml::from_str::<Settings>(&text) {
+        Ok(settings) => return Loaded { settings, notice: None, keep_file: false },
+        Err(e) => e,
+    };
+    eprintln!("Can't parse {}: {}", path.display(), error);
+    let (mut settings, kept) = salvage(&text);
+    // Nothing to show without a library.
+    if settings.libraries.is_empty() {
+        settings.libraries = Settings::default().libraries;
+    }
+    match ui::titos_file::keep_aside(path) {
+        Ok(aside) => {
+            let aside = aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            // In its place now, not at the next sleep or quit: the Settings app and the
+            // scripts read the file.
+            let written = toml::to_string(&settings).map_err(Error::from)
+                .and_then(|text| ui::titos_file::write_atomic(path, text.as_bytes()).map_err(Error::from));
+            if let Err(e) = written {
+                eprintln!("Can't write {}: {:#}.", path.display(), e);
+            }
+            let what = if kept { "some settings are back to their defaults" } else { "back to the default settings" };
+            Loaded { settings, notice: Some(format!("{} was damaged: {}. The old file is kept as {}.", name, what, aside)),
+                     keep_file: false }
+        },
+        Err(e) => {
+            eprintln!("Can't keep a copy of {}: {:#}. It's left as it is: settings won't be saved.", path.display(), e);
+            Loaded { settings, notice: Some(format!("{} is damaged: default settings for now, changes won't be kept.", name)),
+                     keep_file: true }
+        },
     }
 }
 
+/// What can still be read of a settings file that can't be parsed as a whole: each group
+/// (`[reading]`, `[home]`…) that parses on its own keeps its values, the others take their
+/// defaults. Whether any group was kept (never when the text isn't TOML at all).
+fn salvage(text: &str) -> (Settings, bool) {
+    let Ok(table) = toml::from_str::<toml::Table>(text) else {
+        return (Settings::default(), false);
+    };
+    let mut good = toml::Table::new();
+    for (group, value) in table {
+        let mut alone = toml::Table::new();
+        alone.insert(group.clone(), value.clone());
+        // Through the text: `Settings` is read as `TitosToml` (`serde(from)`).
+        let parses = toml::to_string(&alone).ok()
+            .is_some_and(|text| toml::from_str::<Settings>(&text).is_ok());
+        if parses {
+            good.insert(group, value);
+        } else {
+            eprintln!("[{}] can't be read: its defaults instead.", group);
+        }
+    }
+    let kept = !good.is_empty();
+    let settings = toml::to_string(&good).ok()
+        .and_then(|text| toml::from_str::<Settings>(&text).ok())
+        .unwrap_or_default();
+    (settings, kept)
+}
+
 /// Writes Titos' settings to [`settings_path`], atomically (`ui::titos_file::write_atomic`:
-/// the old file or the new one, never half of one).
+/// the old file or the new one, never half of one). Not over a file that couldn't be read
+/// when Titos started, nor copied aside (`load_settings`).
 pub fn save_settings(settings: &Settings) -> Result<(), Error> {
     let path = settings_path();
+    if KEEP_FILE.load(Ordering::Relaxed) {
+        anyhow::bail!("{} couldn't be read: not saving over it", path.display());
+    }
     let text = toml::to_string(settings).context("can't convert the settings to TOML")?;
     ui::titos_file::write_atomic(&path, text.as_bytes())
         .with_context(|| format!("can't write {}", path.display()))
@@ -236,6 +345,21 @@ pub struct HomeSettings {
     /// The Kindle's name (`home.name`), written by the Wibu banner in place of "Titos"
     /// (the logo stays); empty: "Titos".
     pub name: String,
+    /// How the Library screen shows the books (`home.library-style`), as last chosen there.
+    pub library_style: LibraryStyle,
+    /// The feeds are fetched on their own every few hours when Titos starts, the Kindle wakes
+    /// or Wi-Fi comes back (`home.feeds-auto-refresh`). Off: only with the Feed open, or its
+    /// refresh button.
+    pub feeds_auto_refresh: bool,
+}
+
+/// The Library screen's books: their covers, or a list.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LibraryStyle {
+    #[default]
+    Covers,
+    List,
 }
 
 
@@ -260,8 +384,6 @@ pub struct RefreshRatePair {
 #[derive(Debug, Clone)]
 pub struct ReaderSettings {
     pub finished: FinishedAction,
-    /// `reading.touch.bottom-right-gesture`.
-    pub bottom_right_gesture: BottomRightGestureAction,
     /// `reading.touch.edge-width`, `corner-width`: the touch regions of two-finger taps,
     /// relative to half the screen's smaller side.
     pub strip_width: f32,
@@ -418,12 +540,6 @@ pub enum FinishedAction {
     Close,
 }
 
-#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum BottomRightGestureAction {
-    ToggleDithered,
-    ToggleInverted,
-}
 
 impl Default for RefreshRateSettings {
     fn default() -> Self {
@@ -443,6 +559,8 @@ impl Default for HomeSettings {
             picture: "titos:".to_string(),
             max_trash_size: 32 * (1 << 20),
             name: String::new(),
+            library_style: LibraryStyle::Covers,
+            feeds_auto_refresh: true,
         }
     }
 }
@@ -460,7 +578,6 @@ impl Default for ReaderSettings {
     fn default() -> Self {
         ReaderSettings {
             finished: FinishedAction::Notify,
-            bottom_right_gesture: BottomRightGestureAction::ToggleDithered,
             strip_width: 0.6,
             corner_width: 0.4,
             font_path: DEFAULT_FONT_PATH.to_string(),
@@ -579,6 +696,70 @@ mod tests {
         assert_eq!(holds.action(bottom, ButtonScheme::Inverted), Some(ButtonHoldAction::ToggleDark));
         assert_eq!(holds.action(TOP_BUTTON_NATURAL, ButtonScheme::Inverted), Some(ButtonHoldAction::ToggleBookmark));
         assert_eq!(holds.action(ButtonCode::Power, ButtonScheme::Natural), None);
+    }
+
+    fn settings_dir(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("titos-settings-{}-{}", name, std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn asides(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path())
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("titos.toml.bad-")))
+            .collect()
+    }
+
+    #[test]
+    fn a_damaged_file_never_stops_the_start() {
+        // Not TOML at all (cut short while written by something else): the defaults.
+        let dir = settings_dir("damaged");
+        let path = dir.join("titos.toml");
+        std::fs::write(&path, "[reading]\nfont-size = 13.0\n[home\nlibr").unwrap();
+        let loaded = load_settings_from(&path);
+        assert!(!loaded.keep_file);
+        assert_eq!(loaded.settings.reader.font_size, DEFAULT_FONT_SIZE);
+        assert!(loaded.notice.as_deref().is_some_and(|n| n.starts_with("titos.toml was damaged: back to the default settings.")));
+        // The old file is kept, and the one in its place can be read by everyone.
+        let kept = asides(&dir);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "[reading]\nfont-size = 13.0\n[home\nlibr");
+        let again = load_settings_from(&path);
+        assert!(again.notice.is_none() && !again.keep_file);
+        assert!(toml::from_str::<toml::Table>(&std::fs::read_to_string(&path).unwrap()).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_wrong_value_costs_its_group_only() {
+        let dir = settings_dir("salvage");
+        let path = dir.join("titos.toml");
+        std::fs::write(&path, "[reading]\nfont-size = 13.0\n[light]\nintensity = \"bright\"\n[connections]\nwifi = true\n").unwrap();
+        let loaded = load_settings_from(&path);
+        assert_eq!(loaded.settings.reader.font_size, 13.0);
+        assert!(loaded.settings.wifi);
+        assert_eq!(loaded.settings.frontlight_levels.intensity, Settings::default().frontlight_levels.intensity);
+        assert!(loaded.notice.as_deref().is_some_and(|n| n.contains("some settings are back to their defaults")));
+        assert_eq!(asides(&dir).len(), 1);
+        // No libraries listed: the default one, not a start that fails.
+        std::fs::write(&path, "[home]\nlibraries = 3\n").unwrap();
+        assert_eq!(load_settings_from(&path).settings.libraries.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_missing_file_is_the_defaults_and_a_good_one_is_left_alone() {
+        let dir = settings_dir("good");
+        let path = dir.join("titos.toml");
+        let loaded = load_settings_from(&path);
+        assert!(loaded.notice.is_none() && !loaded.keep_file && !path.exists());
+        std::fs::write(&path, "[reading]\nfont-size = 13.0\n").unwrap();
+        let loaded = load_settings_from(&path);
+        assert_eq!(loaded.settings.reader.font_size, 13.0);
+        assert!(loaded.notice.is_none() && asides(&dir).is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[reading]\nfont-size = 13.0\n");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -37,7 +37,8 @@ const CATEGORY_HEIGHT: f32 = 150.0;
 const THUMB_WIDTH: f32 = crate::feeds::THUMB_WIDTH as f32;
 const THUMB_HEIGHT: f32 = crate::feeds::THUMB_HEIGHT as f32;
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum FeedTab {
     Today,
     Unread,

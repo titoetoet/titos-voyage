@@ -48,10 +48,10 @@ kindle_libs
 # /var/local). It picks the app by the name it runs as. SINGLE=1 builds the app's own binary.
 BIN=$ID
 if [ -z "$SINGLE" ] && grep -q "(\"$ID\"," "$ROOT/apps/multicall/src/main.rs" ; then
-	cargo zigbuild --profile app --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p titos-apps --bin titos-apps
+	cargo zigbuild --target-dir "$ROOT/target" --profile app --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p titos-apps --bin titos-apps
 	BIN=titos-apps
 else
-	cargo zigbuild --profile app --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p "$ID" --bin "$ID"
+	cargo zigbuild --target-dir "$ROOT/target" --profile app --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p "$ID" --bin "$ID"
 fi
 [ -n "$BUILD_ONLY" ] && exit 0
 
@@ -110,6 +110,7 @@ else
 		-e "s|@RETURN@|$(esc "$RETURN")|g" -e "s|^@ABOUT@\$|$(esc "$about")|" > "dist/$ID.sh"
 fi
 chmod +x "dist/$ID.sh"
+"$ROOT/deploy/check-scripts.sh" dist
 
 $PATCHELF --remove-rpath dist/libs/*
 $STRIP "dist/$ID"

@@ -1,6 +1,6 @@
 """Hard-link the identical files of a release's folders and print its size unpacked, in KB.
 
-deploy/titos-release.sh: python3 -I deploy/release-link.py STAGE, STAGE holding titos/ and one
+deploy/titos-package.sh: python3 -I deploy/release-link.py STAGE, STAGE holding titos/ and one
 folder per app. A file with the same bytes and mode as one seen before (titos/ first, then the
 apps by name) becomes a hard link to it, as kindle-dedupe.sh leaves them on the Kindle: the
 tarball stores it once, the Kindle unpacks it once. The size counts each file once, in 4 KB

@@ -6,9 +6,12 @@
 //! - this session's files, newest first, with their progress;
 //! - Stop Transfer, which quits (so does Home).
 //!
-//! The server runs while the app is open. It wakes the main loop (`Event::WakeUp`) when
+//! The server runs while the app is open, unless nobody uses it for [`CLOSE_AFTER`]: a page
+//! forgotten in a browser mustn't keep the port open for days. The screen says so then, and
+//! the button starts it again (with a new PIN). It wakes the main loop (`Event::WakeUp`) when
 //! something changes; only the parts that changed are drawn again.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -23,7 +26,7 @@ use ui::view::{Bus, Event, Hub, Id, RenderData, RenderQueue, View, ID_FEEDER};
 use ui::widgets::*;
 use ui::{pt, rect};
 use crate::net::{self, Network};
-use crate::server::{spaced_pin, Server, State, Transfer, PORT};
+use crate::server::{spaced_pin, Server, State, Transfer, CLOSE_AFTER, PORT};
 use crate::store::Store;
 
 pub const TITLE: &str = "Wi-Fi Transfer";
@@ -46,6 +49,7 @@ const MIN_ROWS: i32 = 3;
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hit {
     Home,
+    /// Stop Transfer, or Start Again once the server has closed.
     Stop,
 }
 
@@ -62,6 +66,7 @@ struct Regions {
 #[derive(Debug, Clone, PartialEq)]
 struct Shown {
     network: Network,
+    closed: bool,
     destination: String,
     rows: Vec<(String, String, Option<u32>, u8)>,
 }
@@ -72,6 +77,13 @@ pub struct App {
     children: Vec<Box<dyn View>>,
     server: Result<Server, String>,
     network: Arc<Mutex<Network>>,
+    /// To start the server again: where files go, the prefs, the main loop.
+    root: PathBuf,
+    prefs: PathBuf,
+    hub: Hub,
+    /// How long unused before the server closes, and whether it did.
+    close_after: Duration,
+    closed: bool,
     shown: Shown,
     pressed: Option<Hit>,
 }
@@ -103,12 +115,9 @@ impl App {
     /// Starts the server, files going below `root`, the destination kept in `prefs`.
     pub fn new(rect: Rectangle, root: &std::path::Path, prefs: &std::path::Path, hub: Hub) -> App {
         let network = Arc::new(Mutex::new(net::network()));
-        let server = Server::start(root, prefs, network.clone(), hub.clone());
-        match &server {
-            Ok(_) => println!("Listening on port {}, files below {}.", PORT, root.display()),
-            Err(e) => eprintln!("Can't listen on port {}: {}.", PORT, e),
-        }
+        let server = App::start(root, prefs, &network, &hub);
         let watched = network.clone();
+        let events = hub.clone();
         thread::spawn(move || loop {
             thread::sleep(NETWORK_EVERY);
             let now = net::network();
@@ -116,7 +125,7 @@ impl App {
                 let mut n = watched.lock().unwrap();
                 std::mem::replace(&mut *n, now) != now
             };
-            if changed && hub.send(Event::WakeUp).is_err() {
+            if changed && events.send(Event::WakeUp).is_err() {
                 break;
             }
         });
@@ -126,11 +135,42 @@ impl App {
             children: Vec::new(),
             server,
             network,
-            shown: Shown { network: Network::Offline, destination: String::new(), rows: Vec::new() },
+            root: root.to_path_buf(),
+            prefs: prefs.to_path_buf(),
+            hub,
+            // For tests: seconds.
+            close_after: std::env::var("WIFI_TRANSFER_CLOSE_AFTER").ok().and_then(|s| s.parse().ok())
+                .map_or(CLOSE_AFTER, Duration::from_secs),
+            closed: false,
+            shown: Shown { network: Network::Offline, closed: false, destination: String::new(), rows: Vec::new() },
             pressed: None,
         };
         app.shown = app.snapshot();
         app
+    }
+
+    fn start(root: &std::path::Path, prefs: &std::path::Path, network: &Arc<Mutex<Network>>, hub: &Hub) -> Result<Server, String> {
+        let server = Server::start(root, prefs, network.clone(), hub.clone());
+        match &server {
+            Ok(_) => println!("Listening on port {}, files below {}.", PORT, root.display()),
+            Err(e) => eprintln!("Can't listen on port {}: {}.", PORT, e),
+        }
+        server
+    }
+
+    /// Starts the server again after it closed.
+    fn start_again(&mut self, rq: &mut RenderQueue) {
+        self.server = App::start(&self.root, &self.prefs, &self.network, &self.hub);
+        self.closed = false;
+        self.shown = self.snapshot();
+        rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+    }
+
+    /// Someone is at the Kindle: the server stays open.
+    fn touch(&self) {
+        if let Ok(server) = &self.server {
+            server.touch();
+        }
     }
 
     /// Stops the server (files half received are removed).
@@ -152,7 +192,7 @@ impl App {
             },
             Err(_) => (String::new(), Vec::new()),
         };
-        Shown { network, destination, rows }
+        Shown { network, closed: self.closed, destination, rows }
     }
 
     fn regions(&self) -> Regions {
@@ -215,6 +255,10 @@ impl App {
     fn refresh(&mut self, rq: &mut RenderQueue) {
         let now = self.snapshot();
         let r = self.regions();
+        if now.closed != self.shown.closed {
+            rq.add(RenderData::new(self.id, r.hero, UpdateMode::Gui));
+            rq.add(RenderData::new(self.id, r.stop, UpdateMode::Gui));
+        }
         if now.network != self.shown.network {
             rq.add(RenderData::new(self.id, r.hero, UpdateMode::Gui));
             rq.add(RenderData::new(self.id, r.status, UpdateMode::Gui));
@@ -269,10 +313,14 @@ impl App {
             }
         };
         let online = match (&self.server, self.shown.network) {
+            _ if self.closed => None,
             (Ok(server), Network::Online(ip)) => Some((ip, &server.pin)),
             _ => None,
         };
         let (icon, title, text) = match (&self.server, self.shown.network) {
+            _ if self.closed => ("clock", "Transfer closed".to_string(),
+                format!("It wasn't used for {} minutes. Start Again opens it with a new PIN.",
+                        (self.close_after.as_secs() / 60).max(1))),
             (Err(e), _) => ("circle-x", "Can't start the server".to_string(),
                             format!("Port {}: {}. Close the app and open it again.", PORT, e)),
             (Ok(_), Network::Offline) => ("wifi-off", "Wi-Fi is off".to_string(),
@@ -314,7 +362,8 @@ impl App {
             draw_text_centered(fb, fonts, &bold(180), &address, cx, y, BLACK);
             y += px(8.0);
             lines(fb, fonts, "Use a computer or phone on the same Wi-Fi.", &mut y);
-            y += if compact { px(94.0) } else { px(120.0) };
+            lines(fb, fonts, "Not encrypted: send an AI key only on a Wi-Fi you trust.", &mut y);
+            y += if compact { px(82.0) } else { px(108.0) };
             let label = sans(72);
             let digits = bold(120);
             let gap = px(36.0);
@@ -429,7 +478,8 @@ impl App {
         }
         let style = sans(76);
         let baseline = centered_baseline(fonts, &style, &r);
-        draw_text_centered(fb, fonts, &style, "Stop Transfer", r.center().x, baseline,
+        let label = if self.closed { "Start Again" } else { "Stop Transfer" };
+        draw_text_centered(fb, fonts, &style, label, r.center().x, baseline,
                            if pressed { BLACK } else { WHITE });
     }
 }
@@ -440,6 +490,7 @@ impl View for App {
             Event::Device(DeviceEvent::Finger { status, position, .. }) => {
                 match status {
                     FingerStatus::Down => {
+                        self.touch();
                         if let Some(hit) = self.hit(&mut context.fonts, position) {
                             self.pressed = Some(hit);
                             rq.add(RenderData::new(self.id, self.hit_rect(&mut context.fonts, hit), UpdateMode::Fast));
@@ -455,8 +506,10 @@ impl View for App {
                 true
             },
             Event::Gesture(GestureEvent::Tap(p)) => {
-                if self.hit(&mut context.fonts, p).is_some() {
-                    hub.send(Event::Quit).ok();
+                match self.hit(&mut context.fonts, p) {
+                    Some(Hit::Stop) if self.closed => self.start_again(rq),
+                    Some(_) => { hub.send(Event::Quit).ok(); },
+                    None => (),
                 }
                 true
             },
@@ -469,6 +522,11 @@ impl View for App {
                 true
             },
             Event::ClockTick => {
+                if self.server.as_ref().is_ok_and(|s| s.close_if_unused(self.close_after)) {
+                    println!("Not used for {} s: closed.", self.close_after.as_secs());
+                    self.closed = true;
+                    self.refresh(rq);
+                }
                 rq.add(RenderData::new(self.id, self.regions().status, UpdateMode::Gui));
                 true
             },
@@ -549,6 +607,8 @@ impl ui::app::App for App {
 
     /// The server keeps running: powerd turns the Wi-Fi off, and the page waits.
     fn on_sleep(&mut self) {}
+
+    fn on_wake(&mut self) { self.touch(); }
 
     /// The screen left while the Kindle sleeps: a laptop.
     fn render_sleep(&self, fb: &mut dyn Framebuffer, fonts: &mut Fonts) {

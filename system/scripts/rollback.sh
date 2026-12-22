@@ -47,5 +47,5 @@ if [ -f "$APP/.prev/.dirs" ]; then
 	done < "$APP/.prev/.dirs"
 fi
 put_back "$APP"
-rm -f "$APP/.update-pending"
+rm -f "$APP/.update-pending" "$APP/.update-starts"
 echo "Put back the previous version ($(cat "$APP/VERSION" 2> /dev/null || echo "older than VERSION files"))."

@@ -49,6 +49,9 @@ pub struct Prepared {
     pub doc: Box<dyn Book>,
 }
 
+/// Run on the preparing thread with the document, once it's laid out.
+pub type Inspect = Box<dyn FnOnce(&mut dyn Book) + Send>;
+
 /// Shared between the UI thread and the preparing threads. The UI thread never waits for
 /// a preparation, except `take` for the book being prepared: then waiting is quicker than
 /// opening it again.
@@ -92,10 +95,16 @@ impl Drop for Over<'_> {
 
 impl PreparedSlot {
     /// Opens and lays out `path` in a background thread, up to `current_page`.
-    pub fn prepare_in_background(&self, path: PathBuf, settings: LayoutSettings, current_page: usize) {
+    ///
+    /// `inspect` is run on that thread with the document laid out, before it's kept: what
+    /// Home shows of the book (its chapter, the first words of its page) is read from the one
+    /// document, not from a second one opened for it. With `inspect` the document is looked at
+    /// even when it's already there (a reader that closed handed it back).
+    pub fn prepare_in_background(&self, path: PathBuf, settings: LayoutSettings, current_page: usize,
+                                 inspect: Option<Inspect>) {
         let ticket = {
             let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.is_requested(&path, &settings) {
+            if inspect.is_none() && state.is_requested(&path, &settings) {
                 return;
             }
             state.requested = Some((path.clone(), settings.clone()));
@@ -106,24 +115,40 @@ impl PreparedSlot {
         thread::spawn(move || {
             let _work = shared.work.lock().unwrap_or_else(|e| e.into_inner());
             let _over = Over(&shared, ticket);
-            {
+            let ready = {
                 let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                // Another book was asked for since.
+                // Asked again since (the thread of that request does it), or another book.
                 if state.requested_ticket != ticket {
                     return;
                 }
                 if state.prepared.as_ref().is_some_and(|p| p.path == path && p.settings == settings) {
-                    return;
+                    if inspect.is_none() {
+                        return;
+                    }
+                    // Out of the slot while it's looked at: `take` waits for this ticket.
+                    state.prepared.take().map(|p| p.doc)
+                } else {
+                    // The memory of the previous book first.
+                    state.prepared = None;
+                    None
                 }
-                // The memory of the previous book first.
-                state.prepared = None;
-            }
-            if let Some(mut doc) = book::open(&path) {
-                doc.set_layout(&settings);
-                doc.page_at(0);
-                doc.page_at(current_page);
+            };
+            let doc = ready.or_else(|| {
+                book::open(&path).map(|mut doc| {
+                    doc.set_layout(&settings);
+                    doc.page_at(0);
+                    doc.page_at(current_page);
+                    doc
+                })
+            });
+            if let Some(mut doc) = doc {
+                if let Some(inspect) = inspect {
+                    inspect(doc.as_mut());
+                }
                 let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                if state.requested_ticket == ticket {
+                // Still the book that's wanted (asked again meanwhile, perhaps: that request
+                // finds it here).
+                if state.is_requested(&path, &settings) {
                     state.prepared = Some(Prepared { path, settings, doc });
                 }
             } else {
@@ -178,13 +203,39 @@ mod tests {
         // Holding the work lock stands for a long preparation.
         let busy = slot.0.work.lock().unwrap();
         let t = Instant::now();
-        slot.prepare_in_background(PathBuf::from("/nonexistent/a.epub"), LayoutSettings::default(), 0);
-        slot.prepare_in_background(PathBuf::from("/nonexistent/b.epub"), LayoutSettings::default(), 0);
+        slot.prepare_in_background(PathBuf::from("/nonexistent/a.epub"), LayoutSettings::default(), 0, None);
+        slot.prepare_in_background(PathBuf::from("/nonexistent/b.epub"), LayoutSettings::default(), 0, None);
         assert!(t.elapsed() < Duration::from_millis(100));
         // Not the book being prepared: no waiting either.
         assert!(slot.take(Path::new("/nonexistent/c.epub"), &LayoutSettings::default()).is_none());
         drop(busy);
         // The one being prepared: waits for it (it can't be opened).
         assert!(slot.take(Path::new("/nonexistent/b.epub"), &LayoutSettings::default()).is_none());
+    }
+
+    #[test]
+    fn a_book_that_cant_be_opened_isnt_inspected() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let slot = PreparedSlot::default();
+        let seen = Arc::new(AtomicBool::new(false));
+        let path = PathBuf::from("/nonexistent/a.epub");
+        // Twice: the second request isn't dropped as a repeat of the first, and ends too.
+        for _ in 0..2 {
+            let seen = seen.clone();
+            slot.prepare_in_background(path.clone(), LayoutSettings::default(), 0,
+                                       Some(Box::new(move |_| seen.store(true, Ordering::SeqCst))));
+        }
+        assert!(slot.take(&path, &LayoutSettings::default()).is_none());
+        let t = Instant::now();
+        loop {
+            let state = slot.0.state.lock().unwrap();
+            if state.done_ticket == state.requested_ticket {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "a request never ended");
+            drop(state);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!seen.load(Ordering::SeqCst));
     }
 }

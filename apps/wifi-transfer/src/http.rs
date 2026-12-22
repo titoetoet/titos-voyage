@@ -10,7 +10,7 @@
 //!   doesn't take for [`WRITE_TIMEOUT`].
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -48,6 +48,7 @@ impl Read for Conn {
 }
 
 pub struct Request {
+    client: IpAddr,
     method: String,
     url: String,
     headers: Vec<(String, String)>,
@@ -57,6 +58,16 @@ pub struct Request {
 }
 
 impl Request {
+    /// The address it comes from.
+    pub fn client(&self) -> IpAddr {
+        self.client
+    }
+
+    /// The path as sent, without the query: for logs (the query may hold a PIN, a file's name).
+    pub fn raw_path(&self) -> &str {
+        self.url.split('?').next().unwrap_or("")
+    }
+
     pub fn method(&self) -> &str {
         &self.method
     }
@@ -115,12 +126,16 @@ fn reason(status: u16) -> &'static str {
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         408 => "Request Timeout",
         411 => "Length Required",
+        413 => "Content Too Large",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
         505 => "HTTP Version Not Supported",
+        507 => "Insufficient Storage",
         _ => "",
     }
 }
@@ -216,6 +231,7 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head, HeadError> {
 
 /// A request read from `stream`, or `None` (an answer was sent if one was due).
 fn read_request(stream: TcpStream) -> Option<Request> {
+    let client = stream.peer_addr().ok()?.ip();
     let mut reader = BufReader::new(Conn {
         stream,
         deadline: Some(Instant::now() + HEAD_TIMEOUT),
@@ -228,7 +244,7 @@ fn read_request(stream: TcpStream) -> Option<Request> {
         },
         Err(HeadError::Gone) => return None,
     };
-    let mut request = Request { method, url, headers, body_length: None, expect_continue: false, reader };
+    let mut request = Request { client, method, url, headers, body_length: None, expect_continue: false, reader };
     if request.header("Transfer-Encoding").is_some() {
         refuse(&mut request.reader.get_mut().stream, 411, "Content-Length required.");
         return None;

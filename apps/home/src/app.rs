@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
-use home::anyhow::{Error, Context as ResultExt, format_err};
+use home::anyhow::{Error, Context as ResultExt};
 use home::chrono::{Local, Timelike};
 use home::framebuffer::{Framebuffer, KindleFramebuffer, UpdateMode};
 use home::view::{View, Event, EntryId, EntryKind, ViewId, RenderData, RenderQueue, UpdateData};
@@ -71,8 +71,11 @@ struct HistoryItem {
 fn build_context(fb: Box<dyn Framebuffer>) -> Result<Context, Error> {
     let mut settings = load_settings()?;
 
+    // An empty list (a file edited by hand) mustn't keep Titos from starting: the Kindle's
+    // documents, as without a file.
     if settings.libraries.is_empty() {
-        return Err(format_err!("no libraries found"));
+        eprintln!("No libraries in the settings: the default one.");
+        settings.libraries = home::settings::Settings::default().libraries;
     }
 
     if settings.selected_library >= settings.libraries.len() {
@@ -106,6 +109,16 @@ fn schedule_task(id: TaskId, event: Event, delay: Duration, hub: &Sender<Event>,
             hub2.send(event).ok();
         }
     });
+}
+
+/// Titos quits for an app and starts again once the app quits: Home, shown or under a book,
+/// writes down where it is for that start (`Home::save_resume_state`).
+fn remember_home(view: &dyn View, history: &[HistoryItem]) {
+    let home = view.downcast_ref::<Home>()
+                   .or_else(|| history.first().and_then(|item| item.view.downcast_ref::<Home>()));
+    if let Some(home) = home {
+        home.save_resume_state();
+    }
 }
 
 // Send `Back` to every open view: the reader saves its state when it gets it.
@@ -275,6 +288,8 @@ pub fn run() -> Result<(), Error> {
 
     // Before any thread is spawned (see `termination_events`).
     let termination = kindle::termination_events();
+    // A new update is watched by titos.sh until its first frame: signs of life from here on.
+    home::update::still_starting();
 
     let mut fb: Box<dyn Framebuffer> = Box::new(KindleFramebuffer::new(FB_DEVICE).context("can't create framebuffer")?);
     // Home starts in portrait, upright or upside down, as the apps do (`ui::app::start_rotation`):
@@ -291,9 +306,7 @@ pub fn run() -> Result<(), Error> {
     // wifid connects by itself: Titos may start online.
     context.online = context.settings.wifi && kindle::lipc::wifi_connected();
 
-    if context.settings.import.startup_trigger {
-        context.batch_import();
-    }
+    home::update::still_starting();
 
     // The power button is left to `powerd`.
     let inputs = kindle::cached_inputs(INPUTS_CACHE);
@@ -360,6 +373,7 @@ pub fn run() -> Result<(), Error> {
     } else {
         Command::new("scripts/wifi-disable.sh").status().ok();
     }
+    home::update::still_starting();
 
     if context.settings.frontlight {
         let levels = context.settings.frontlight_levels;
@@ -373,8 +387,27 @@ pub fn run() -> Result<(), Error> {
     let mut tasks: Vec<Task> = Vec::new();
     let mut history: Vec<HistoryItem> = Vec::new();
     let mut rq = RenderQueue::new();
-    let mut view: Box<dyn View> = Box::new(Home::new(context.fb.rect(), &tx,
-                                                     &mut rq, &mut context)?);
+    // A book handed over by an app (File Manager) or `--open`: straight into the Reader. The
+    // hand-off is read first: Home used to draw its whole screen, and lay out the book of its
+    // "continue reading" card, before the book that was asked for. `home_unbuilt`: Home has
+    // no screen yet (`Home::behind_book`).
+    let requested = crate::open_path::take_requested(&mut context);
+    let mut home_unbuilt = matches!(requested, Some(Ok(_)));
+    let mut view: Box<dyn View> = Box::new(if home_unbuilt {
+        Home::behind_book(context.fb.rect(), &tx, &mut context)?
+    } else {
+        Home::new(context.fb.rect(), &tx, &mut rq, &mut context)?
+    });
+    // Before every other event of the start.
+    crate::open_path::send_requested(requested, &tx);
+
+    // New books are looked for once Home is built from the database as it was saved, on a
+    // thread of its own (it used to run before the first frame, at every start; Titos starts
+    // again after every app). A database that was set aside is filled again whatever
+    // `at-start` says.
+    if context.settings.import.startup_trigger || context.library.db_set_aside {
+        home::view::home::import_in_background(&tx, &context);
+    }
 
     let mut updating = Vec::new();
 
@@ -393,14 +426,15 @@ pub fn run() -> Result<(), Error> {
         tx.send(Event::Home(HomeAction::FeedsCheck)).ok();
     }
     let mut confirmed = false;
+    for msg in home::view::home::startup_notices(&context) {
+        tx.send(Event::Notify(msg)).ok();
+    }
 
     schedule_task(TaskId::CheckBattery, Event::CheckBattery,
                   BATTERY_REFRESH_INTERVAL, &tx, &mut tasks);
     tx.send(Event::WakeUp).ok();
     // Started inside the night: dark mode and Wi-Fi as it wants them, now.
     home::night_schedule::update(&mut context, &tx);
-    // A book handed over by an app (File Manager) or `--open`: straight into the Reader.
-    crate::open_path::open_requested(&tx, &context);
 
     // TITOS_TRACE=1 (in config.sh): log every event handled by the main loop.
     let trace = env::var_os("TITOS_TRACE").is_some();
@@ -758,10 +792,19 @@ pub fn run() -> Result<(), Error> {
                     context.fb.set_dithered(false);
                 }
                 let path = info.file.path.clone();
-                home::reading_stats::start(&path, info.reader.as_ref());
+                // Kept for after the open: what to say if it fails, and where the book was
+                // (the reading session starts once it's open, never for a book that isn't).
+                let failure = home::library::cant_open_message(&context.library.home, &info);
+                let before = info.reader.as_ref().map(home::library::progress_stub);
+                // A reader given no reading state never saves over one the book has.
+                context.library.note_open(&path, info.reader.is_some());
                 // Its pages are laid out (pictures kept as they are) for the screen as it'll be.
+                let inverted = context.fb.inverted();
                 context.fb.set_inverted(context.settings.inverted);
                 if let Some(r) = Reader::new(context.fb.rect(), *info, &tx, &mut context) {
+                    // Home's screen is made when the book is closed (`Event::Reseed`).
+                    home_unbuilt = false;
+                    home::reading_stats::start(&path, before.as_ref());
                     let mut next_view = Box::new(r) as Box<dyn View>;
                     transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
                     history.push(HistoryItem {
@@ -780,7 +823,16 @@ pub fn run() -> Result<(), Error> {
                         }
                     }
                     context.fb.set_dithered(dithered);
-                    handle_event(view.as_mut(), &Event::Invalid(path), &tx, &mut bus, &mut rq, &mut context);
+                    // As it was: no reader, no dark pages (and no full refresh to undo them).
+                    context.fb.set_inverted(inverted);
+                    eprintln!("Can't open {}.", path.display());
+                    // The book handed over at start: Home has nothing on screen yet.
+                    if std::mem::take(&mut home_unbuilt) {
+                        view.handle_event(&Event::Reseed, &tx, &mut bus, &mut rq, &mut context);
+                        rq.add(RenderData::new(view.id(), *view.rect(), UpdateMode::Full));
+                    }
+                    let notif = Notification::new(failure, &tx, &mut rq, &mut context);
+                    view.children_mut().push(Box::new(notif) as Box<dyn View>);
                 }
             },
             Event::Select(EntryId::About) => {
@@ -879,12 +931,23 @@ pub fn run() -> Result<(), Error> {
             Event::Home(_) if view.is::<Home>() && locate::<Intermission>(view.as_ref()).is_some() => {
                 view.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
             },
+            // The import's result while a book (or the search) is over Home: into the library
+            // now, Home is rebuilt when it's come back to (`Event::Reseed`).
+            Event::Home(HomeAction::Imported(ref result)) if !view.is::<Home>() => {
+                home::view::home::finish_import(result, &tx, &mut context);
+            },
+            Event::Home(HomeAction::ImportAgain) if !view.is::<Home>() => {
+                home::view::home::import_in_background(&tx, &context);
+            },
             // Titos: the reader's Next and the article it waits for, for Home below it; and the
             // feeds' update, finished while a reader was open (else stuck on "Updating…").
             Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |
                         HomeAction::FeedFetched(..) | HomeAction::FeedsDone { .. } |
                         HomeAction::FeedThumbs | HomeAction::ArticlesPrefetched |
-                        HomeAction::ArticleRead(..) | HomeAction::FeedsCheck) if !view.is::<Home>() => {
+                        HomeAction::ArticleRead(..) | HomeAction::FeedsCheck |
+                        HomeAction::FeedsLoaded(..) |
+                        // The chapter of the "continue reading" card, read while a book is open.
+                        HomeAction::Chapter(..) | HomeAction::ChapterDropped(..)) if !view.is::<Home>() => {
                 if let Some(entry) = history.get_mut(0).filter(|entry| entry.view.is::<Home>()) {
                     entry.view.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
                 } else if let Event::Home(HomeAction::ArticleRead(ref id)) = evt {
@@ -1065,12 +1128,14 @@ pub fn run() -> Result<(), Error> {
                 break;
             },
             Event::Select(EntryId::LaunchApp(ref name)) => {
+                remember_home(view.as_ref(), &history);
                 close_views(view.as_mut(), &mut history, &mut context);
                 exit_status = ExitStatus::LaunchApp(name.clone(), Vec::new());
                 break;
             },
             // Global search: a note opens in Notes.
             Event::Select(EntryId::OpenNote(ref path)) => {
+                remember_home(view.as_ref(), &history);
                 close_views(view.as_mut(), &mut history, &mut context);
                 exit_status = ExitStatus::LaunchApp("notes".to_string(),
                                                     vec!["--open".to_string(), path.to_string_lossy().into_owned()]);
@@ -1103,6 +1168,11 @@ pub fn run() -> Result<(), Error> {
 
         let handled = started.elapsed();
         reader::follow_dark(view.as_ref(), &mut rq, &mut context);
+        // A reader that was opened blank on a book that has a reading state.
+        if let Some(msg) = home::view::home::unsaved_reading_notice(&mut context) {
+            tx.send(Event::Notify(msg)).ok();
+        }
+
         process_render_queue(view.as_ref(), &mut rq, &mut context, &mut updating);
         // Titos is up: an update that just installed it is good (titos.sh no longer goes back
         // to the version before it when it crashes).

@@ -260,8 +260,36 @@ pub fn seconds(time: libc::timeval) -> f64 {
     time.tv_sec as f64 + time.tv_usec as f64 / 1e6
 }
 
-pub fn raw_events(paths: Vec<String>) -> (Sender<InputEvent>, Receiver<InputEvent>) {
+/// What an input device handed over in one read: whole reports (evdev makes a report
+/// readable at its `SYN_REPORT`), a handful of events for a finger moving. Sent as one
+/// message: an event each woke the parser's thread for every coordinate.
+pub type RawBatch = Vec<InputEvent>;
+
+/// The sending end of `raw_events`: the input devices' reader, and whoever adds an event of
+/// their own (the accelerometer, `display_rotate_event`, `button_scheme_event`).
+#[derive(Clone)]
+pub struct RawSender(Sender<RawBatch>);
+
+impl RawSender {
+    pub fn send(&self, evt: InputEvent) -> Result<(), mpsc::SendError<RawBatch>> {
+        self.0.send(vec![evt])
+    }
+
+    pub fn send_batch(&self, batch: RawBatch) -> Result<(), mpsc::SendError<RawBatch>> {
+        self.0.send(batch)
+    }
+}
+
+/// The receiving end of `raw_events`, for `device_events`.
+pub struct RawReceiver(Receiver<RawBatch>);
+
+pub fn raw_channel() -> (RawSender, RawReceiver) {
     let (tx, rx) = mpsc::channel();
+    (RawSender(tx), RawReceiver(rx))
+}
+
+pub fn raw_events(paths: Vec<String>) -> (RawSender, RawReceiver) {
+    let (tx, rx) = raw_channel();
     let tx2 = tx.clone();
     thread::spawn(move || parse_raw_events(&paths, &tx));
     (tx2, rx)
@@ -304,6 +332,18 @@ pub struct TouchGate {
 }
 
 impl TouchGate {
+    /// What goes on in place of `evt`, with the lock `locked`: itself, nothing, or
+    /// `TouchIgnored` for the lift of a touch the lock ignored.
+    pub fn filter(&mut self, evt: DeviceEvent, locked: bool) -> Option<DeviceEvent> {
+        if self.pass(&evt, locked) {
+            Some(evt)
+        } else if locked && matches!(evt, DeviceEvent::Finger { status: FingerStatus::Up, .. }) {
+            Some(DeviceEvent::TouchIgnored)
+        } else {
+            None
+        }
+    }
+
     /// Whether `evt` goes on, with the lock `locked`.
     pub fn pass(&mut self, evt: &DeviceEvent, locked: bool) -> bool {
         match *evt {
@@ -370,7 +410,7 @@ fn find_input(path: &str, name: Option<&str>) -> Option<(File, String)> {
 /// How often a device that failed is looked for again.
 const REOPEN_INTERVAL: i32 = 2000;
 
-pub fn parse_raw_events(paths: &[String], tx: &Sender<InputEvent>) -> Result<(), Error> {
+pub fn parse_raw_events(paths: &[String], tx: &RawSender) -> Result<(), Error> {
     let mut files = Vec::new();
     let mut pfds = Vec::new();
     let mut paths: Vec<String> = paths.to_vec();
@@ -469,36 +509,43 @@ pub fn parse_raw_events(paths: &[String], tx: &Sender<InputEvent>) -> Result<(),
                     continue;
                 }
                 let ptr = events.as_ptr() as *const InputEvent;
-                for i in 0..n / size {
-                    tx.send(unsafe { ptr.add(i).read() }).ok();
+                let batch: RawBatch = (0..n / size).map(|i| unsafe { ptr.add(i).read() }).collect();
+                if !batch.is_empty() {
+                    tx.send_batch(batch).ok();
                 }
             }
         }
     }
 }
 
-pub fn device_events(rx: Receiver<InputEvent>, display: Display, button_scheme: ButtonScheme) -> Receiver<DeviceEvent> {
+/// The fingers, buttons and turns in what `rx` (`raw_events`) reads, on one thread: the
+/// parser, then the touch lock behind it (its state, the fingers down, stays right).
+pub fn device_events(rx: RawReceiver, display: Display, button_scheme: ButtonScheme) -> Receiver<DeviceEvent> {
     let (ty, ry) = mpsc::channel();
-    let (tz, rz) = mpsc::channel();
-    thread::spawn(move || parse_device_events(&rx, &ty, display, button_scheme));
-    // The touch lock, behind the parser: its state (the fingers down) stays right.
     thread::spawn(move || {
         let mut gate = TouchGate::default();
-        while let Ok(evt) = ry.recv() {
-            let locked = touch_locked();
-            let sent = if gate.pass(&evt, locked) {
-                tz.send(evt)
-            } else if locked && matches!(evt, DeviceEvent::Finger { status: FingerStatus::Up, .. }) {
-                tz.send(DeviceEvent::TouchIgnored)
-            } else {
-                Ok(())
-            };
-            if sent.is_err() {
-                break;
+        let mut batch = Vec::new().into_iter();
+        // Nobody listens any more: the thread ends.
+        let closed = std::cell::Cell::new(false);
+        let next = || loop {
+            if closed.get() {
+                return None;
             }
-        }
+            match batch.next() {
+                Some(evt) => return Some(evt),
+                None => batch = rx.0.recv().ok()?.into_iter(),
+            }
+        };
+        let emit = |evt: DeviceEvent| {
+            if let Some(evt) = gate.filter(evt, touch_locked()) {
+                if ty.send(evt).is_err() {
+                    closed.set(true);
+                }
+            }
+        };
+        parse_device_events_with(next, emit, display, button_scheme);
     });
-    rz
+    ry
 }
 
 #[derive(Default)]
@@ -532,9 +579,18 @@ fn is_palm(state: &TouchState) -> bool {
 }
 
 pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, display: Display, button_scheme: ButtonScheme) {
+    parse_device_events_with(|| rx.recv().ok(), |evt| { ty.send(evt).ok(); }, display, button_scheme);
+}
+
+// The parser, between two closures: `next` gives the raw events until there are no more,
+// `emit` takes what they mean.
+fn parse_device_events_with(mut next: impl FnMut() -> Option<InputEvent>, mut emit: impl FnMut(DeviceEvent),
+                            display: Display, button_scheme: ButtonScheme) {
     let mut id = 0;
     let mut last_activity = -60;
     let Display { mut dims, mut rotation } = display;
+    // For the gestures: a thumb resting on the edge of the screen is no hold.
+    crate::gesture::set_screen_dims(dims);
     let mut fingers: FxHashMap<i32, Point> = FxHashMap::default();
     let mut packets: FxHashMap<i32, TouchState> = FxHashMap::default();
     let proto = CURRENT_DEVICE.proto;
@@ -570,7 +626,7 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
     // aren't the user's activity, and must not push the sleep back.
     let mut frame_input = false;
 
-    while let Ok(evt) = rx.recv() {
+    while let Some(evt) = next() {
         if evt.kind == EV_KEY && !matches!(evt.code, KEY_ROTATE_DISPLAY | KEY_BUTTON_SCHEME) ||
            evt.kind == EV_ABS && evt.code != ABS_PRESSURE {
             frame_input = true;
@@ -621,7 +677,7 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
         if proto == TouchProto::MultiB && evt.kind == EV_SYN && evt.code == SYN_REPORT {
             if frame_input && (evt.time.tv_sec - last_activity).abs() >= 60 {
                 last_activity = evt.time.tv_sec;
-                ty.send(DeviceEvent::UserActivity).ok();
+                emit(DeviceEvent::UserActivity);
             }
             frame_input = false;
             let time = seconds(evt.time);
@@ -640,8 +696,8 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
                 if *tracking_id >= 0 && !state.palm && is_palm(state) {
                     state.palm = true;
                     if let Some(last) = fingers.remove(&slot) {
-                        ty.send(DeviceEvent::FingerCancelled { id: slot }).ok();
-                        ty.send(DeviceEvent::Finger { id: slot, time, status: FingerStatus::Up, position: last }).ok();
+                        emit(DeviceEvent::FingerCancelled { id: slot });
+                        emit(DeviceEvent::Finger { id: slot, time, status: FingerStatus::Up, position: last });
                     }
                 }
                 if state.palm {
@@ -650,15 +706,15 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
                 match fingers.get(&slot).copied() {
                     _ if *tracking_id < 0 => {
                         if let Some(last) = fingers.remove(&slot) {
-                            ty.send(DeviceEvent::Finger { id: slot, time, status: FingerStatus::Up, position: last }).ok();
+                            emit(DeviceEvent::Finger { id: slot, time, status: FingerStatus::Up, position: last });
                         }
                     },
                     Some(last) => if last != position {
-                        ty.send(DeviceEvent::Finger { id: slot, time, status: FingerStatus::Motion, position }).ok();
+                        emit(DeviceEvent::Finger { id: slot, time, status: FingerStatus::Motion, position });
                         fingers.insert(slot, position);
                     },
                     None => {
-                        ty.send(DeviceEvent::Finger { id: slot, time, status: FingerStatus::Down, position }).ok();
+                        emit(DeviceEvent::Finger { id: slot, time, status: FingerStatus::Down, position });
                         fingers.insert(slot, position);
                     },
                 }
@@ -698,19 +754,21 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
             // since `tv_sec` can't grow forever.
             if frame_input && (evt.time.tv_sec - last_activity).abs() >= 60 {
                 last_activity = evt.time.tv_sec;
-                ty.send(DeviceEvent::UserActivity).ok();
+                emit(DeviceEvent::UserActivity);
             }
             frame_input = false;
 
             if proto == TouchProto::MultiB {
                 fingers.retain(|other_id, other_position| {
-                    packets.contains_key(&other_id) ||
-                    ty.send(DeviceEvent::Finger {
-                        id: *other_id,
-                        time: seconds(evt.time),
-                        status: FingerStatus::Up,
-                        position: *other_position,
-                    }).is_err()
+                    packets.contains_key(&other_id) || {
+                        emit(DeviceEvent::Finger {
+                            id: *other_id,
+                            time: seconds(evt.time),
+                            status: FingerStatus::Up,
+                            position: *other_position,
+                        });
+                        false
+                    }
                 });
             }
 
@@ -718,30 +776,30 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
                 if let Some(&pos) = fingers.get(&id) {
                     if state.pressure > 0 {
                         if state.position != pos {
-                            ty.send(DeviceEvent::Finger {
+                            emit(DeviceEvent::Finger {
                                 id,
                                 time: seconds(evt.time),
                                 status: FingerStatus::Motion,
                                 position: state.position,
-                            }).ok();
+                            });
                             fingers.insert(id, state.position);
                         }
                     } else {
-                        ty.send(DeviceEvent::Finger {
+                        emit(DeviceEvent::Finger {
                             id,
                             time: seconds(evt.time),
                             status: FingerStatus::Up,
                             position: state.position,
-                        }).ok();
+                        });
                         fingers.remove(&id);
                     }
                 } else if state.pressure > 0 {
-                    ty.send(DeviceEvent::Finger {
+                    emit(DeviceEvent::Finger {
                         id,
                         time: seconds(evt.time),
                         status: FingerStatus::Down,
                         position: state.position,
-                    }).ok();
+                    });
                     fingers.insert(id, state.position);
                 }
             }
@@ -767,6 +825,7 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
                     if (rotation - next_rotation).abs() % 2 == 1 {
                         mem::swap(&mut dims.0, &mut dims.1);
                     }
+                    crate::gesture::set_screen_dims(dims);
                     rotation = next_rotation;
                     let should_mirror = CURRENT_DEVICE.should_mirror_axes(rotation);
                     mirror_x = should_mirror.0;
@@ -777,8 +836,8 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
                     // palm is): a finger resting while the screen turns taps nothing.
                     slot_positions.clear();
                     for (&id, last) in fingers.iter() {
-                        ty.send(DeviceEvent::FingerCancelled { id }).ok();
-                        ty.send(DeviceEvent::Finger { id, time: seconds(evt.time), status: FingerStatus::Up, position: *last }).ok();
+                        emit(DeviceEvent::FingerCancelled { id });
+                        emit(DeviceEvent::Finger { id, time: seconds(evt.time), status: FingerStatus::Up, position: *last });
                     }
                     fingers.clear();
                     slots.clear();
@@ -792,11 +851,11 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
             // that close on a button press, like the Explain popup.
             } else if evt.code != BTN_TOUCH && !matches!(evt.code, BTN_TOOL_FINGER | 0x148 | 0x14d..=0x14f) {
                 if let Some(button_status) = ButtonStatus::try_from_raw(evt.value) {
-                    ty.send(DeviceEvent::Button {
+                    emit(DeviceEvent::Button {
                         time: seconds(evt.time),
                         code: ButtonCode::from_raw(evt.code, rotation, button_scheme),
                         status: button_status,
-                    }).ok();
+                    });
                 }
             }
         } else if evt.kind == EV_MSC && evt.code == MSC_RAW {
@@ -806,7 +865,7 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
                 let next_rotation = GYROSCOPE_ROTATIONS.iter().position(|&v| v == evt.value)
                                                        .map(|i| CURRENT_DEVICE.from_canonical(i as i8));
                 if let Some(next_rotation) = next_rotation {
-                    ty.send(DeviceEvent::RotateScreen(next_rotation)).ok();
+                    emit(DeviceEvent::RotateScreen(next_rotation));
                 }
             }
         }
@@ -920,6 +979,46 @@ mod tests {
         assert!(gate.pass(&finger(1, FingerStatus::Down), false));
         assert!(gate.pass(&finger(1, FingerStatus::Up), false));
         assert!(is_touch(&finger(0, FingerStatus::Up)) && !is_touch(&button));
+    }
+
+    // The lift of a touch the lock ignored is told (`TouchIgnored`), the rest of it isn't.
+    #[test]
+    fn touch_gate_filter() {
+        let mut gate = TouchGate::default();
+        assert!(gate.filter(finger(0, FingerStatus::Down), true).is_none());
+        assert!(gate.filter(finger(0, FingerStatus::Motion), true).is_none());
+        assert!(matches!(gate.filter(finger(0, FingerStatus::Up), true), Some(DeviceEvent::TouchIgnored)));
+        assert!(matches!(gate.filter(finger(0, FingerStatus::Down), false),
+                         Some(DeviceEvent::Finger { status: FingerStatus::Down, .. })));
+        // Unlocked meanwhile: a touch that landed locked ends silently.
+        assert!(gate.filter(finger(1, FingerStatus::Down), true).is_none());
+        assert!(gate.filter(finger(1, FingerStatus::Up), false).is_none());
+    }
+
+    // `device_events`: reports that come several in one read, one in two reads or an event
+    // alone (`RawSender::send`) give the same fingers as one event at a time.
+    #[test]
+    fn batched_reads() {
+        let (tx, rx) = raw_channel();
+        let events = device_events(rx, Display { dims: (1264, 1680), rotation: 0 }, ButtonScheme::Natural);
+        tx.send_batch(vec![abs(ABS_MT_SLOT, 0), abs(ABS_MT_TRACKING_ID, 0), abs(ABS_MT_POSITION_X, 725),
+                           abs(ABS_MT_POSITION_Y, 406), abs(ABS_MT_PRESSURE, 105), syn(),
+                           abs(ABS_MT_POSITION_Y, 500), syn(),
+                           abs(ABS_MT_POSITION_X, 900)]).unwrap();
+        tx.send_batch(vec![syn()]).unwrap();
+        tx.send(abs(ABS_MT_TRACKING_ID, -1)).unwrap();
+        tx.send(syn()).unwrap();
+        drop(tx);
+        let fingers: Vec<_> = events.iter().filter_map(|e| match e {
+            DeviceEvent::Finger { status, position, .. } => Some((status, position)),
+            _ => None,
+        }).collect();
+        assert_eq!(fingers, vec![
+            (FingerStatus::Down, pt!(725, 406)),
+            (FingerStatus::Motion, pt!(725, 500)),
+            (FingerStatus::Motion, pt!(900, 500)),
+            (FingerStatus::Up, pt!(900, 500)),
+        ]);
     }
 
     // A palm from its first frame: nothing at all, and the finger beside it still counts.

@@ -40,6 +40,10 @@ pub fn level_to_percent(level: u32) -> f32 {
     level.min(LEVEL_MAX) as f32 * 100.0 / LEVEL_MAX as f32
 }
 
+/// Reads the levels and the automatic brightness from the device: slow (processes on the
+/// Kindle), made to run on a thread (`Frontlight::reader`).
+pub type LightReader = Box<dyn FnOnce() -> (LightLevels, Option<bool>) + Send>;
+
 pub trait Frontlight {
     // value is a percentage.
     fn set_intensity(&mut self, value: f32);
@@ -48,6 +52,25 @@ pub trait Frontlight {
     /// The device's own automatic brightness (powerd's on the Kindle), if it has one.
     fn auto(&self) -> Option<bool> { None }
     fn set_auto(&mut self, _on: bool) {}
+
+    /// The levels and the automatic brightness as last known, without asking the device.
+    fn cached(&self) -> (LightLevels, Option<bool>) {
+        (self.levels(), self.auto())
+    }
+
+    /// What reads them from the device, where that's slow; `None` where `cached` is right.
+    fn reader(&self) -> Option<LightReader> { None }
+
+    /// What a `reader` returned: now the last known.
+    fn sync(&mut self, _levels: LightLevels, _auto: Option<bool>) {}
+
+    /// Both, read from the device, as quickly as it can give them.
+    fn levels_and_auto(&self) -> (LightLevels, Option<bool>) {
+        match self.reader() {
+            Some(read) => read(),
+            None => (self.levels(), self.auto()),
+        }
+    }
 }
 
 impl Frontlight for LightLevels {

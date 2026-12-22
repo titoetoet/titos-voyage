@@ -21,28 +21,88 @@
 #                                new one (docs/titos/UPDATE.md §5)
 #   /tmp/titos_rollback           put back the version the last update replaced (.prev)
 #   (Audiobooks playing in the background is stopped first, but after a deploy)
-#   a crash (exit status not 0)  start Titos again; the 3rd crash within 60 s: the rescue screen
-#                                (titos-rescue: Retry, Settings, USB drive, Previous version, Amazon
-#                                UI, the log); the 2nd of a new update not yet confirmed
-#                                (.update-pending): the previous version (.prev), automatically
+#   a crash (exit status not 0)  start Titos again; the 3rd run in a row that crashed within
+#                                $CRASH_SHORT s of its start: the rescue screen (titos-rescue: Retry,
+#                                Settings, USB drive, Previous version, Amazon UI, the log)
+#   a new update (.update-pending, until Titos has drawn its first frame): its starts that crashed,
+#                                hung (killed here after $CONFIRM_WAIT s) or were cut off (power
+#                                cycled) are counted in .update-starts, across reboots; at the 2nd:
+#                                the previous version (.prev), automatically
 #   anything else (menu "Amazon UI")  bring the Amazon UI back (`custom-mode off`)
 # The Amazon UI is always the way out: without titos-rescue, or when it fails, it comes back as
-# before; so it does when /mnt/us/DISABLE_LAUNCHER appears.
+# before; so it does when /mnt/us/DISABLE_LAUNCHER appears. custom-mode.sh on /mnt/us gone or
+# unreadable: the copy every release carries (scripts/kindle/). The Amazon UI still not coming:
+# the Kindle restarts, which always ends in it (custom mode's state is on tmpfs).
 # `powerd` must keep running: it handles the power button, sleep and the frontlight.
 
 CUSTOM_MODE=/mnt/us/custom/custom-mode.sh
 ESCAPE=/mnt/us/DISABLE_LAUNCHER
 
-# custom-mode.sh is on /mnt/us, which on the Paperwhite 12 (FUSE fsp) answers "Stale file
-# handle" for minutes after the Amazon UI stops: waited for (up to 5 minutes) before the way
-# back to the Amazon UI, which would otherwise fail and leave the screen as it is.
+# Seconds since boot (for how long a run lasted: the clock may jump when Wi-Fi sets it).
+uptime_s() {
+	u=$(cut -d . -f 1 "${TITOS_UPTIME:-/proc/uptime}" 2> /dev/null)
+	case "$u" in
+		''|*[!0-9]*) u=$(date +%s) ;;
+	esac
+	echo "$u"
+}
+
+# The Amazon UI's job is started (it may still be on its way up).
+amazon_ui_up() {
+	initctl status lab126_gui 2> /dev/null | grep -q 'start/'
+}
+
+# custom-mode.sh on|off. The one on /mnt/us, the drive the user sees: a folder named "custom"
+# they don't know gets deleted over USB, and on the Paperwhite 12 /mnt/us (FUSE fsp) answers
+# "Stale file handle" for minutes after the Amazon UI stops. Not readable: the same file in
+# Titos' own folder (KIT, set below), which works without /mnt/us (its state is in /var/run).
+# 127: neither is there.
+custom_mode() {
+	for f in "$CUSTOM_MODE" "$KIT/custom-mode.sh" ; do
+		if [ -r "$f" ] ; then
+			sh "$f" "$@"
+			return
+		fi
+	done
+	echo "--- no custom-mode.sh, on /mnt/us or in $KIT" >> info.log
+	return 127
+}
+
+# The way back to the Amazon UI, which must not fail and leave the screen as it is. An install
+# older than scripts/kindle/ only has the file on /mnt/us: waited for (up to 5 minutes, the
+# Paperwhite's stale /mnt/us). `off` missing, failing, or done with the Amazon UI's job not
+# started: once more (custom-mode.sh's own advice, with Titos' copy this time). The Amazon UI's job still not started: restart the Kindle. Titos
+# isn't opened by itself at that boot (.amazon-ui-once, read when this script starts), or the
+# restart would end in Titos again.
 custom_mode_off() {
 	i=0
-	while [ ! -r "$CUSTOM_MODE" ] && [ $i -lt 150 ] ; do
+	while [ ! -r "$CUSTOM_MODE" ] && [ ! -r "$KIT/custom-mode.sh" ] && [ $i -lt "${TITOS_CUSTOM_WAIT:-150}" ] ; do
 		sleep 2
 		i=$((i + 1))
 	done
-	sh "$CUSTOM_MODE" off
+	# Done only when the Amazon UI's job is started: `off` also says 0 when it has nothing to
+	# turn back on (its list in /var/run gone), whatever is on the screen.
+	custom_mode off
+	status=$?
+	[ $status = 0 ] && amazon_ui_up && return 0
+	echo "--- custom-mode off failed ($status, the Amazon UI $(amazon_ui_up && echo up || echo not up)) $(date)" >> info.log
+	if [ -r "$KIT/custom-mode.sh" ] ; then
+		sh "$KIT/custom-mode.sh" off && amazon_ui_up && return 0
+	fi
+	# Not all its services are back, but the Amazon UI is: nothing a restart would do better.
+	amazon_ui_up && return 0
+	# The restart only with the mark written: without it the boot ends in Titos again (opened at
+	# startup), from where the way back fails again, and so on. Not written (/var/local full or
+	# read-only): no restart, said in the log; holding the power button is then the way out.
+	# (`echo`, not `:`: a redirection that fails on a special builtin ends the whole script, in
+	# BusyBox ash as in bash's sh.)
+	if ! { echo asked > "$AMAZON_ONCE" ; } 2> /dev/null || [ ! -f "$AMAZON_ONCE" ] ; then
+		echo "--- the Amazon UI isn't coming back, and $AMAZON_ONCE can't be written: not restarting the Kindle $(date)" >> info.log
+		return 1
+	fi
+	echo "--- the Amazon UI isn't coming back: restarting the Kindle $(date)" >> info.log
+	sync
+	reboot
 }
 
 # `;kpm launch titos` exports IFS, and BusyBox awk segfaults when IFS is in its environment
@@ -53,6 +113,9 @@ unset IFS
 
 WORKDIR=$(dirname "$0")
 cd "$WORKDIR" || exit 1
+# What every release carries for /mnt/us/custom (scripts/kindle-setup.sh copies it there).
+KIT=$PWD/scripts/kindle
+AMAZON_ONCE=$PWD/.amazon-ui-once
 
 # BusyBox `pgrep -x` doesn't match `./titos`, `pidof` does.
 if pidof titos > /dev/null ; then
@@ -95,7 +158,8 @@ trap 'rm -rf "$LOCK"' EXIT
 # (;kpm launch, KUAL, a deploy, an update's restart) left none, and the Amazon UI chosen from
 # its menu came back to Titos 20 s later, at framework_ready (2026-12-15). /var/tmp is tmpfs:
 # gone at the next boot.
-: > /var/tmp/titos-autostarted 2> /dev/null
+# (`echo`, not `:`: were /var/tmp not writable, `: >` would end this script here.)
+{ echo > /var/tmp/titos-autostarted ; } 2> /dev/null
 
 if [ -e "$ESCAPE" ] ; then
 	echo "$ESCAPE exists: not starting Titos."
@@ -116,6 +180,99 @@ elif [ -f scripts/kindle-model.sh ] && . scripts/kindle-model.sh && ! kindle_mod
 	echo "This Kindle isn't one Titos runs on."
 	exit 0
 fi
+
+# Started by the Kindle's boot (emergency.sh's block, the upstart job: they say so), not by hand.
+AUTOSTARTED=$TITOS_AUTOSTARTED
+unset TITOS_AUTOSTARTED
+
+# What opens Titos at boot on this Kindle says so when it does (TITOS_AUTOSTARTED): every such
+# file that is there has the word. Not so for one installed before 2026-12-22 (the Paperwhite's
+# job on the root file system, which isn't written again for that; Titos' own older
+# /mnt/us/emergency.sh), nor when none can be read.
+autostarter_says() {
+	said=
+	for f in "${TITOS_UPSTART:-/etc/upstart/titos.conf}" /mnt/us/custom/titos-autostart.sh /mnt/us/emergency.sh ; do
+		grep -q 'titos\.sh' "$f" 2> /dev/null || continue
+		grep -q TITOS_AUTOSTARTED "$f" 2> /dev/null || return 1
+		said=1
+	done
+	[ -n "$said" ]
+}
+
+# The way back to the Amazon UI failed and ended in a restart (custom_mode_off): at that boot the
+# Amazon UI stays, Titos isn't opened by itself. Once: the mark goes at the first start of this
+# script, and only a start by the boot is turned down; opened by hand (the Library, ;kpm launch),
+# Titos starts. (With Titos not opened at startup, as on a Paperwhite 12 left as installed,
+# nothing takes the mark at boot: the first tap on "Titos" did nothing.) An autostarter that
+# doesn't say it started this script: as before, a start within 10 minutes of the boot with the
+# Amazon UI up is taken for its own, when Titos is opened at startup at all.
+if [ -e "$AMAZON_ONCE" ] ; then
+	rm -f "$AMAZON_ONCE"
+	by_boot=
+	if [ -n "$AUTOSTARTED" ] ; then
+		by_boot=1
+	elif ! autostarter_says && [ "$(uptime_s)" -lt 600 ] && amazon_ui_up &&
+		{ [ ! -f scripts/autostart.sh ] || sh scripts/autostart.sh status > /dev/null 2>&1 ; } ; then
+		by_boot=1
+	fi
+	if [ -n "$by_boot" ] ; then
+		echo "--- the Amazon UI was asked for before the restart: Titos not opened at this boot $(date)" >> info.log
+		exit 0
+	fi
+fi
+
+# /mnt/us/custom is gone (deleted over USB) while /mnt/us is readable: put back from Titos' copy
+# (custom-mode.sh, the power button's kaf-holder.lua, the progress screen, the boot script).
+if [ ! -e "$CUSTOM_MODE" ] && [ -f scripts/kindle-setup.sh ] && [ -d "$KIT" ] && ls /mnt/us/documents > /dev/null 2>&1 ; then
+	echo "--- $CUSTOM_MODE is gone: /mnt/us/custom set up again $(date)" >> info.log
+	sh scripts/kindle-setup.sh "$PWD" >> info.log 2>&1
+fi
+
+# Opening at startup, asked for from the Kindle's drive: a file or folder named
+# TITOS_AUTOSTART_ON (or _OFF; both: off) at its top, taken here, at the next start of Titos
+# (scripts/autostart.sh). The way to turn it on on the Paperwhite 12, where the installer leaves
+# it off (it writes the root file system once there, docs/pw12/PORT.md §8), and on any Kindle
+# without going through Settings. The file goes once it's done, also when it failed; it stays
+# only when the Kindle has to be on its charger first (exit status 3), for the next start; one
+# that can't be removed is answered once (.autostart-asked). How
+# it went: info.log, and "Titos - open at startup" in the Library.
+AUTOSTART_NOTE="/mnt/us/documents/Titos - open at startup.txt"
+autostart_asked() {
+	[ -f scripts/autostart.sh ] || return 0
+	for want in off on ; do
+		case $want in
+			on) asked=/mnt/us/TITOS_AUTOSTART_ON ;;
+			*) asked=/mnt/us/TITOS_AUTOSTART_OFF ;;
+		esac
+		[ -e "$asked" ] || continue
+		# Answered already at an earlier start, and it couldn't be taken away (a folder with
+		# something in it, the drive read-only): not again at every start, each of which could
+		# write the root file system on a Paperwhite 12. The same name made anew is another.
+		id="$want $(stat -c %Y "$asked" 2> /dev/null)"
+		[ "$(cat .autostart-asked 2> /dev/null)" = "$id" ] && return 0
+		sh scripts/autostart.sh $want >> info.log 2>&1
+		status=$?
+		echo "--- $asked: autostart.sh $want, exit status $status $(date)" >> info.log
+		case $status in
+			0) said="Titos opens when the Kindle starts: $want." ;;
+			3) said="Open at startup wasn't changed: plug the Kindle into its charger (or charge it to 30 %), then open Titos again." ;;
+			*) said="Open at startup couldn't be turned $want (details: Settings > System > Logs). Restart the Kindle before trying again." ;;
+		esac
+		{ echo "$said" ; date '+%Y-%m-%d %H:%M' ; } > "$AUTOSTART_NOTE.new" 2> /dev/null && mv -f "$AUTOSTART_NOTE.new" "$AUTOSTART_NOTE"
+		# A file or an empty folder, nothing else.
+		[ $status = 3 ] || rm -f "$asked" 2> /dev/null || rmdir "$asked" 2> /dev/null
+		# One at a time: with both, off, and "on" goes unanswered.
+		[ $want = off ] && { rm -f /mnt/us/TITOS_AUTOSTART_ON 2> /dev/null || rmdir /mnt/us/TITOS_AUTOSTART_ON 2> /dev/null ; }
+		if [ $status != 3 ] && [ -e "$asked" ] ; then
+			echo "--- $asked can't be removed: answered once, left where it is" >> info.log
+			echo "$id" > .autostart-asked
+		else
+			rm -f .autostart-asked
+		fi
+		return 0
+	done
+}
+autostart_asked
 
 # An install (deploy or update) cut off while swapping the old items for the new ones (power
 # lost, killed): put the old ones back, so Titos is one whole version, not half of each. Not
@@ -177,7 +334,7 @@ trap "" TERM
 if initctl status lab126_gui 2> /dev/null | grep -q 'start/' ; then
 	progress begin titos
 	progress stage 0 60 6 0 titos-stop
-	if ! sh "$CUSTOM_MODE" on ; then
+	if ! custom_mode on ; then
 		progress end refresh
 		exit 1
 	fi
@@ -313,7 +470,10 @@ END {
 # the app that just quit handed over to it. 1: none, Titos next (a hand-off for Titos stays for it).
 next_app() {
 	NEXT_APP=
-	: > "$HANDOFF_LINES"
+	# Emptied with `true`, not `:`: a redirection that fails on a special builtin (/tmp full)
+	# ends this script, here with the Amazon UI stopped and nothing on the way back to it.
+	rm -f "$HANDOFF_LINES"
+	{ true > "$HANDOFF_LINES" ; } 2> /dev/null
 	if [ -e /tmp/titos_app ] ; then
 		NEXT_APP=$(cat /tmp/titos_app)
 		rm -f /tmp/titos_app
@@ -367,12 +527,94 @@ kill_orphans
 # The power watcher (scripts/power-watch.sh), also until this loop ends.
 [ -f scripts/power-watch.sh ] && setsid sh scripts/power-watch.sh > /dev/null 2>&1 < /dev/null &
 
-# Crashes: Titos again, up to CRASH_MAX within CRASH_WINDOW seconds; then the rescue screen
-# (titos-rescue), whose exit status is the choice (apps/rescue/src/app.rs, Choice::code).
+# Crashes: Titos again; the CRASH_MAX-th run in a row that crashed less than CRASH_SHORT seconds
+# after it started: the rescue screen (titos-rescue), whose exit status is the choice
+# (apps/rescue/src/app.rs, Choice::code). Runs in a row, not crashes within a minute: a Titos
+# that crashed 25 s after each start was started again for ever (three of them take more than 60 s).
 CRASH_MAX=3
-CRASH_WINDOW=60
-CRASHES=
+CRASH_SHORT=120
+SHORT_RUNS=0
 STALE=0
+# A new update, not confirmed yet (.update-pending: Titos removes it once it has drawn its first
+# frame, update::confirm_started). Its starts that didn't get there are counted in .update-starts
+# ("COUNT VERSION", on /var/local: a power cycle keeps it); at the UPDATE_TRIES-th, the previous
+# version is put back. A start that hangs is killed, and counts: CONFIRM_WAIT seconds without a
+# sign of life from Titos (it writes $STARTING between the slow steps of its start: Wi-Fi
+# turned on…; update::still_starting), or CONFIRM_MAX seconds in all. Books are imported on a
+# thread, after the first frame: hundreds of them copied over USB don't make the start longer.
+UPDATE_TRIES=2
+CONFIRM_WAIT=${TITOS_CONFIRM_WAIT:-180}
+CONFIRM_MAX=${TITOS_CONFIRM_MAX:-900}
+STARTING=/tmp/titos_starting
+UPDATE_STARTS=.update-starts
+PENDING_RUN=
+STARTS=0
+
+# The starts of the update now pending that didn't get to its first frame (0: none, or the count
+# is another update's).
+update_starts() {
+	n=0
+	if [ -f "$UPDATE_STARTS" ] && read -r n of < "$UPDATE_STARTS" ; then
+		[ "$of" = "$(head -n 1 .update-pending 2> /dev/null)" ] || n=0
+	fi
+	case "$n" in
+		''|*[!0-9]*) n=0 ;;
+	esac
+	echo "$n"
+}
+
+# This run wasn't a failed start of the update (Titos quit on purpose, /mnt/us was away): not
+# counted.
+forgive_start() {
+	[ -n "$PENDING_RUN" ] && [ -f .update-pending ] && echo "$STARTS $(head -n 1 .update-pending)" > "$UPDATE_STARTS"
+	PENDING_RUN=
+}
+
+# Titos, until it quits; its exit status in STATUS. A new update not confirmed yet: watched, and
+# killed when it hasn't drawn its first frame and has been silent for CONFIRM_WAIT seconds, or
+# has taken CONFIRM_MAX seconds (a hang: the screen would stay as it is for ever, and nothing
+# would put the previous version back). Silence is counted here, in turns of this loop, from
+# the last change of $STARTING's content: not from clocks, which Wi-Fi sets while Titos starts.
+run_titos() {
+	if [ -z "$PENDING_RUN" ] ; then
+		LIBC_FATAL_STDERR_=1 ./titos >> info.log 2>&1
+		STATUS=$?
+		return
+	fi
+	rm -f "$STARTING"
+	LIBC_FATAL_STDERR_=1 ./titos >> info.log 2>&1 &
+	TITOS_PID=$!
+	(
+		i=0
+		silent=0
+		last=
+		while [ $silent -lt "$CONFIRM_WAIT" ] && [ $i -lt "$CONFIRM_MAX" ] && [ -f .update-pending ] && kill -0 "$TITOS_PID" 2> /dev/null ; do
+			sleep 1
+			i=$((i + 1))
+			silent=$((silent + 1))
+			beat=
+			[ -f "$STARTING" ] && read -r beat < "$STARTING"
+			if [ "$beat" != "$last" ] ; then
+				last=$beat
+				silent=0
+			fi
+		done
+		if [ -f .update-pending ] && kill -0 "$TITOS_PID" 2> /dev/null ; then
+			if [ $silent -ge "$CONFIRM_WAIT" ] ; then
+				echo "--- the update gave no sign of life for $CONFIRM_WAIT s before its home screen ($i s after it started): killed $(date)" >> info.log
+			else
+				echo "--- the update didn't draw its home screen in $CONFIRM_MAX s: killed $(date)" >> info.log
+			fi
+			kill -9 "$TITOS_PID" 2> /dev/null
+		fi
+	) > /dev/null 2>&1 &
+	WATCHDOG=$!
+	wait "$TITOS_PID"
+	STATUS=$?
+	kill "$WATCHDOG" 2> /dev/null
+	wait "$WATCHDOG" 2> /dev/null
+	rm -f "$STARTING"
+}
 RESCUE_RETRY=10
 RESCUE_SETTINGS=11
 RESCUE_DRIVE=12
@@ -427,6 +669,7 @@ install_update() {
 		[ -f scripts/kindle-dedupe.sh ] && setsid sh scripts/kindle-dedupe.sh > /dev/null 2>&1 < /dev/null &
 		# Not confirmed until the new Titos has drawn its home screen (it removes this file).
 		cp VERSION .update-pending 2> /dev/null || echo unknown > .update-pending
+		rm -f "$UPDATE_STARTS"
 		echo "--- update installed: $(cat VERSION 2> /dev/null)" >> info.log
 		result updated
 		restart_script
@@ -530,10 +773,29 @@ while : ; do
 	# powerd's automatic brightness (flAuto) isn't saved nor restored here: Titos leaves
 	# it on, and only the user turns it off (Quick Panel, or a light level set by hand).
 
+	# A new update not confirmed yet: this start is counted before it begins (a hang ended by a
+	# power cycle never comes back here). Too many already: the previous version instead.
+	PENDING_RUN=
+	if [ -f .update-pending ] ; then
+		STARTS=$(update_starts)
+		if [ "$STARTS" -ge $UPDATE_TRIES ] && [ -f .prev/.items ] ; then
+			echo "--- the update didn't start $STARTS times: the previous version" >> info.log
+			# Comes back only when it couldn't: Titos as it is, then.
+			roll_back
+		fi
+		echo "$((STARTS + 1)) $(head -n 1 .update-pending)" > "$UPDATE_STARTS"
+		sync
+		PENDING_RUN=1
+	else
+		rm -f "$UPDATE_STARTS"
+	fi
+
 	echo "--- start $(date)" >> info.log
-	LIBC_FATAL_STDERR_=1 ./titos >> info.log 2>&1
-	STATUS=$?
+	STARTED=$(uptime_s)
+	run_titos
+	RAN=$(($(uptime_s) - STARTED))
 	echo "--- exit $STATUS $(date)" >> info.log
+	[ -f .update-pending ] || rm -f "$UPDATE_STARTS"
 
 	kill_orphans
 	sync
@@ -544,6 +806,8 @@ while : ; do
 	# reboot, power off or "Amazon UI" into a restart of Titos.
 	if [ -e /tmp/titos_userstore ] ; then
 		rm -f /tmp/titos_userstore
+		forgive_start
+		SHORT_RUNS=0
 		wait_userstore
 		continue
 	fi
@@ -553,11 +817,14 @@ while : ; do
 	[ "$STATUS" != 0 ] && rm -f "$HANDOFF"
 
 	if [ -e /tmp/titos_app ] || [ -e "$HANDOFF" ] || [ -e /tmp/titos_update ] || [ -e /tmp/titos_rollback ] ; then
+		forgive_start
+		SHORT_RUNS=0
 		continue
 	fi
 
 	# Quit on purpose: menu "Amazon UI" (status 0), reboot, power off, a deploy.
 	if [ "$STATUS" = 0 ] || [ -e /tmp/reboot ] || [ -e /tmp/power_off ] || [ -e /tmp/titos_deploy ] ; then
+		forgive_start
 		break
 	fi
 
@@ -569,6 +836,7 @@ while : ; do
 		STALE=$((STALE + 1))
 		if [ "$STALE" -le 60 ] ; then
 			echo "--- /mnt/us stale ($STALE): waiting" >> info.log
+			forgive_start
 			sleep 5
 			continue
 		fi
@@ -578,27 +846,25 @@ while : ; do
 
 	# A crash (an error, a panic, a signal). The escape file still gets the Amazon UI back.
 	[ -e "$ESCAPE" ] && break
-	NOW=$(date +%s)
-	RECENT=$NOW
-	for t in $CRASHES ; do
-		[ $((NOW - t)) -lt $CRASH_WINDOW ] && RECENT="$RECENT $t"
-	done
-	CRASHES=$RECENT
-	# shellcheck disable=SC2086
-	set -- $CRASHES
-	# A new update that never got to its home screen, crashing again: the version before it.
-	if [ -f .update-pending ] && [ $# -ge 2 ] && [ -f .prev/.items ] ; then
-		echo "--- crash $# within ${CRASH_WINDOW} s of a new update: the previous version" >> info.log
+	# A new update that never got to its home screen, failing again: the version before it.
+	if [ -n "$PENDING_RUN" ] && [ -f .update-pending ] && [ $((STARTS + 1)) -ge $UPDATE_TRIES ] && [ -f .prev/.items ] ; then
+		echo "--- start $((STARTS + 1)) of a new update failed: the previous version" >> info.log
 		roll_back
 	fi
-	if [ $# -lt $CRASH_MAX ] ; then
-		echo "--- crash $# within ${CRASH_WINDOW} s: Titos again" >> info.log
+	# A run that lasted is no crash at start: the count begins again.
+	if [ "$RAN" -lt $CRASH_SHORT ] ; then
+		SHORT_RUNS=$((SHORT_RUNS + 1))
+	else
+		SHORT_RUNS=0
+	fi
+	if [ $SHORT_RUNS -lt $CRASH_MAX ] ; then
+		echo "--- crash after $RAN s ($SHORT_RUNS in a row within $CRASH_SHORT s of the start): Titos again" >> info.log
 		sleep 1
 		continue
 	fi
-	echo "--- crash $# within ${CRASH_WINDOW} s: rescue screen" >> info.log
+	echo "--- crash after $RAN s ($SHORT_RUNS in a row within $CRASH_SHORT s of the start): rescue screen" >> info.log
 	if rescue ; then
-		CRASHES=
+		SHORT_RUNS=0
 		continue
 	fi
 	break

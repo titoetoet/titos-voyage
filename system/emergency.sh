@@ -14,5 +14,7 @@ BOOT_MARK=/var/tmp/titos-autostarted
 [ -e "$BOOT_MARK" ] && exit 0
 : > "$BOOT_MARK"
 # Chờ kppmainapp lên hẳn rồi mới tắt framework. setsid: không dính vào job kmc.
-setsid sh -c 'sleep 20; exec sh /var/local/titos/titos.sh' > /dev/null 2>&1 < /dev/null &
+# TITOS_AUTOSTARTED: titos.sh biết là máy tự mở, không phải người dùng bấm (sau một lần reboot để
+# về UI Amazon, nó chỉ từ chối lần tự mở này).
+setsid sh -c 'sleep 20; export TITOS_AUTOSTARTED=1; exec sh /var/local/titos/titos.sh' > /dev/null 2>&1 < /dev/null &
 exit 0
